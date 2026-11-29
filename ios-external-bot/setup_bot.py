@@ -1,5 +1,5 @@
 """Temporary Telegram setup service. No orders or license calls in setup mode."""
-import os, json, hashlib, hmac, urllib.request, threading, time, logging
+import os, json, hashlib, hmac, urllib.request, threading, time, logging, re, secrets
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 
 TOKEN=os.getenv("TELEGRAM_BOT_TOKEN","")
@@ -9,6 +9,9 @@ SECRET=hmac.new(TOKEN.encode(),b"rs-external-webhook-v1",hashlib.sha256).hexdige
 BASE=os.getenv("RENDER_EXTERNAL_URL","").rstrip("/")
 ready=False
 seen=set()
+pending={}
+DAYS=(1,5,7,31,365)
+LABELS={"create":"🔑 Crear key","reset":"🔄 Reset HWID","ban":"🔒 Bloquear key","unban":"🔓 Desbloquear key"}
 lock=threading.Lock()
 logging.basicConfig(level=logging.INFO)
 
@@ -37,6 +40,76 @@ def register():
             logging.warning("Telegram setup failed; retrying")
             time.sleep(10)
 
+def available(action):
+    if not (os.getenv("ZENTRY_SELLER_KEY") and os.getenv("ZENTRY_SELLER_SECRET")):
+        return "Faltan credenciales de ZentryAuth en Render."
+    if not os.getenv("DATABASE_URL"):
+        return "Falta configurar una base de datos persistente para registrar operaciones."
+    if os.getenv("OWNER_LICENSE_ACTIONS")!="enabled":
+        return "Las operaciones reales todavía no están habilitadas."
+    if action in ("ban","unban") and os.getenv("ZENTRY_"+action.upper()+"_PATH","") not in ("/api/seller/v1/licenses/"+action,"/seller/v1/licenses/"+action):
+        return "Falta verificar la ruta de esta operación en ZentryAuth."
+    try:
+        import psycopg
+    except ImportError:
+        return "Falta instalar psycopg en el despliegue."
+    return None
+
+def perform(uid,update,action,argument):
+    blocked=available(action)
+    if blocked: return "⚠ "+blocked
+    import psycopg
+    try:
+        with psycopg.connect(os.environ["DATABASE_URL"],connect_timeout=5) as conn:
+            conn.execute("""CREATE TABLE IF NOT EXISTS rs_owner_license_actions(
+                update_id bigint PRIMARY KEY, actor bigint NOT NULL,
+                action text NOT NULL, status text NOT NULL,
+                created_at timestamptz NOT NULL DEFAULT now())""")
+            if not conn.execute("INSERT INTO rs_owner_license_actions(update_id,actor,action,status) VALUES(%s,%s,%s,'pending') ON CONFLICT DO NOTHING RETURNING update_id",(update,uid,action)).fetchone():
+                return "Operación ya registrada. No se repetirá."
+    except Exception:
+        return "⚠ No se pudo registrar la operación. No se envió a ZentryAuth."
+    payload={"duration_type":"days","duration_value":int(argument),"key_prefix":os.getenv("LICENSE_PREFIX","RSIOS")} if action=="create" else {"license_key":argument}
+    path="/api/seller/v1/licenses/"+action if action in ("create","reset") else os.environ["ZENTRY_"+action.upper()+"_PATH"]
+    if not path.startswith("/api/"): path="/api"+path
+    try:
+        req=urllib.request.Request("https://zentryauth.com"+path,data=json.dumps(payload).encode(),headers={"Content-Type":"application/json","X-Seller-Key":os.environ["ZENTRY_SELLER_KEY"],"X-Seller-Secret":os.environ["ZENTRY_SELLER_SECRET"]},method="POST")
+        with urllib.request.urlopen(req,timeout=15) as res: data=json.load(res)
+        if data.get("success") is not True: raise RuntimeError("Unconfirmed API result")
+        key=data.get("data",{}).get("license_key") if action=="create" else None
+        if action=="create" and not isinstance(key,str): raise RuntimeError("Missing license")
+        with psycopg.connect(os.environ["DATABASE_URL"],connect_timeout=5) as conn:
+            conn.execute("UPDATE rs_owner_license_actions SET status='completed' WHERE update_id=%s",(update,))
+        return "✅ "+LABELS[action]+": completado por ZentryAuth."+(("\\nKey: "+key+"\\nDuración: "+argument+" días") if key else "")
+    except Exception:
+        logging.warning("Owner license operation %s needs review",update)
+        return "⚠ Resultado no confirmado. Revisa ZentryAuth antes de repetir. Operación: "+str(update)
+
+def owner_action(uid,update,words):
+    command=words[0].split("@")[0].lower()
+    if command=="/cancel":
+        pending.pop(uid,None)
+        return "Operación cancelada."
+    if command=="/confirm":
+        entry=pending.get(uid)
+        if len(words)!=2 or not entry or entry[0]!=words[1] or time.monotonic()>entry[3]:
+            return "Confirmación inválida o vencida. Inicia otra operación."
+        pending.pop(uid,None)
+        return perform(uid,update,entry[1],entry[2])
+    action={"/create":"create","/reset":"reset","/ban":"ban","/unban":"unban"}.get(command)
+    if not action: return None
+    if len(words)!=2:
+        return "Selecciona duración con /create 1, 5, 7, 31 o 365." if action=="create" else "Usa "+command+" KEY (sin compartirla en grupos)."
+    arg=words[1]
+    if action=="create" and (not arg.isdigit() or int(arg) not in DAYS): return "Duración no válida."
+    if action!="create" and not re.fullmatch(r"[A-Za-z0-9_-]{4,128}",arg): return "Formato de key no válido."
+    blocked=available(action)
+    if blocked: return "⚠ "+blocked
+    code=secrets.token_hex(4)
+    pending[uid]=(code,action,arg,time.monotonic()+120)
+    target=arg+" días" if action=="create" else "key terminada en "+arg[-4:]
+    return LABELS[action]+" · "+target+"\\nConfirma en 2 minutos: /confirm "+code+"\\n/cancel — Cancelar."
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self,*args): pass
     def reply(self,status,body=b""):
@@ -62,12 +135,23 @@ class Handler(BaseHTTPRequestHandler):
                 cmd=cmd[0].split("@")[0].lower()
                 owner=uid in ADMINS
                 markup={"keyboard":[[{"text":"/status"},{"text":"/id"}]],"resize_keyboard":True}
-                if owner: markup["keyboard"].append([{"text":"/admin"}])
-                if cmd=="/id": message="Tu ID de Telegram: "+str(uid)
+                if owner: markup["keyboard"] += [[{"text":"🔑 Crear key"},{"text":"🔄 Reset HWID"}],[{"text":"🔒 Bloquear key"},{"text":"🔓 Desbloquear key"}],[{"text":"/admin"}]]
+                raw=m.get("text","").strip()
+                shortcuts={v:k for k,v in LABELS.items()}
+                if owner and raw in shortcuts:
+                    action=shortcuts[raw]
+                    if action=="create":
+                        message="🔑 Selecciona duración. La creación requiere confirmación."
+                        markup={"keyboard":[[{"text":"/create 1"},{"text":"/create 5"},{"text":"/create 7"}],[{"text":"/create 31"},{"text":"/create 365"}],[{"text":"/admin"}]],"resize_keyboard":True}
+                    else:
+                        message="Envía /"+action+" KEY para "+LABELS[action].split(" ",1)[1]+". Se solicitará confirmación."
+                elif owner and cmd in ("/create","/reset","/ban","/unban","/confirm","/cancel"):
+                    message=owner_action(uid,update,m.get("text","").split())
+                elif cmd=="/id": message="Tu ID de Telegram: "+str(uid)
                 elif cmd=="/admin":
                     if not owner: message="🔒 Acceso restringido al propietario."
                     else:
-                        message="👑 RS EXTERNAL IOS | OWNER\n━━━━━━━━━━━━━━\nAcceso de propietario autorizado.\nTelegram: conectado.\nZentryAuth: "+("credenciales presentes (sin verificar)" if os.getenv("ZENTRY_SELLER_KEY") and os.getenv("ZENTRY_SELLER_SECRET") else "pendiente")+"\nBase de datos: "+("configurada (sin verificar)" if os.getenv("DATABASE_URL") else "pendiente")+"\nVentas y licencias: desactivadas.\n/status — Estado del servicio."
+                        message="👑 RS EXTERNAL IOS | OWNER\n━━━━━━━━━━━━━━\nAcceso de propietario autorizado.\nTelegram: conectado.\nZentryAuth: "+("credenciales presentes (sin verificar)" if os.getenv("ZENTRY_SELLER_KEY") and os.getenv("ZENTRY_SELLER_SECRET") else "pendiente")+"\nBase de datos: "+("configurada (sin verificar)" if os.getenv("DATABASE_URL") else "pendiente")+"\nVentas: desactivadas.\nOperaciones de propietario: "+("habilitadas para verificar" if os.getenv("OWNER_LICENSE_ACTIONS")=="enabled" else "pendientes de configuración")+"\nUsa los botones para crear, resetear, bloquear o desbloquear.\n/status — Estado del servicio."
                 elif cmd=="/status":
                     message="◈ Estado del sistema\nTelegram: conectado.\nModo configuración. Compras desactivadas."
                 elif cmd in ("/start","/menu","/help"):
