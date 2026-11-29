@@ -41,7 +41,7 @@ def register():
             time.sleep(10)
 
 def database_probe():
-    url=os.getenv("DATABASE_URL","")
+    url=os.getenv("DATABASE_URL","").strip()
     if not url:
         return "DATABASE_URL pendiente"
     if not url.startswith(("postgresql://","postgres://")):
@@ -72,6 +72,11 @@ def prepare_database():
         except Exception:
             logging.warning("Database driver installation failed; configure build command")
             return
+    try:
+        import psycopg
+        logging.info("PostgreSQL driver import verified")
+    except ImportError:
+        logging.warning("PostgreSQL driver import failed")
     logging.info("Database check: %s",database_probe())
 
 def available(action):
@@ -83,10 +88,6 @@ def available(action):
         return "Las operaciones reales todavía no están habilitadas."
     if action in ("ban","unban") and os.getenv("ZENTRY_"+action.upper()+"_PATH","") not in ("/api/seller/v1/licenses/"+action,"/seller/v1/licenses/"+action):
         return "Falta verificar la ruta de esta operación en ZentryAuth."
-    try:
-        import psycopg
-    except ImportError:
-        return "Falta instalar psycopg en el despliegue."
     check=database_probe()
     if check!="conexión PostgreSQL verificada": return check
     return None
@@ -96,7 +97,7 @@ def perform(uid,update,action,argument):
     if blocked: return "⚠ "+blocked
     import psycopg
     try:
-        with psycopg.connect(os.environ["DATABASE_URL"],connect_timeout=5) as conn:
+        with psycopg.connect(os.environ["DATABASE_URL"].strip(),connect_timeout=5) as conn:
             conn.execute("""CREATE TABLE IF NOT EXISTS rs_owner_license_actions(
                 update_id bigint PRIMARY KEY, actor bigint NOT NULL,
                 action text NOT NULL, status text NOT NULL,
@@ -114,7 +115,7 @@ def perform(uid,update,action,argument):
         if data.get("success") is not True: raise RuntimeError("Unconfirmed API result")
         key=data.get("data",{}).get("license_key") if action=="create" else None
         if action=="create" and not isinstance(key,str): raise RuntimeError("Missing license")
-        with psycopg.connect(os.environ["DATABASE_URL"],connect_timeout=5) as conn:
+        with psycopg.connect(os.environ["DATABASE_URL"].strip(),connect_timeout=5) as conn:
             conn.execute("UPDATE rs_owner_license_actions SET status='completed' WHERE update_id=%s",(update,))
         return "✅ "+LABELS[action]+": completado por ZentryAuth."+(("\nKey: "+key+"\nDuración: "+argument+" días") if key else "")
     except Exception:
