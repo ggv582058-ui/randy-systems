@@ -1,0 +1,17 @@
+services:
+  - type: web
+    name: rs-external-license-bot
+    runtime: python
+    repo: https://github.com/ggv582058-ui/randy-systems
+    branch: rs-external-license-bot
+    region: virginia
+    plan: 1c-2g
+    numInstances: 1
+    autoDeployTrigger: commit
+    buildCommand: python -m pip install -r ios-external-bot/requirements.txt && python -m py_compile ios-external-bot/setup_bot.py ios-external-bot/bot.py
+    startCommand: python ios-external-bot/setup_bot.py
+    envVars:
+      - key: DATABASE_URL
+        fromDatabase:
+          name: randy-rs-premium-db
+          property: connectionString
