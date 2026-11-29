@@ -502,27 +502,72 @@ def key_receipt_text(sale: dict) -> str:
 
 
 
-def premium_license_card(name, rows, cover=None, receipt=False):
-    """Render a private, data-driven license card; never rasterize the full key."""
-    from PIL import Image, ImageDraw, ImageFont, ImageOps
+def premium_license_card(name, rows, cover=None, receipt=False, instructions=""):
+    """Render dynamic glass artwork; credentials remain copyable Telegram text."""
+    import unicodedata
+    from PIL import Image, ImageDraw, ImageFont, ImageOps, ImageFilter
 
-    width, height = 960, 660
-    image = Image.new("RGB", (width, height), "#07111e")
-    draw = ImageDraw.Draw(image)
-    for y in range(height):
-        draw.line((0, y, width, y), fill=(5 + y // 110, 12 + y // 48, 23 + y // 24))
-    draw.rounded_rectangle((18, 18, 942, 642), radius=34, fill="#0b192b", outline="#4776a6", width=2)
-    draw.rounded_rectangle((30, 30, 930, 630), radius=28, outline="#183952", width=2)
-    draw.polygon(((31, 105), (106, 31), (155, 31), (31, 156)), fill="#12385d")
-    draw.line((31, 104, 104, 31), fill="#71d5ff", width=3)
-    draw.line((842, 629, 929, 542), fill="#2a91e8", width=3)
+    def clean(value):
+        # DejaVu cannot display Telegram custom emoji. Preserve letters and
+        # punctuation, but remove pictographic characters and joiners.
+        return "".join(c for c in str(value or "") if
+                       unicodedata.category(c) not in ("So", "Cf", "Cs")
+                       and c not in "\ufe0f\ufe0e").strip()
 
+    @lru_cache(maxsize=64)
     def font(size, bold=False):
         return ImageFont.truetype("DejaVuSans-Bold.ttf" if bold else "DejaVuSans.ttf", size)
 
-    def fitted(value, xy, size, max_width, fill, bold=False):
-        value = " ".join(str(value or "").split())
-        while size > 15 and draw.textlength(value, font=font(size, bold)) > max_width:
+    width = 1080
+    probe = ImageDraw.Draw(Image.new("RGB", (1, 1)))
+    lines = []
+    if receipt and instructions:
+        for paragraph in str(instructions).splitlines():
+            words = clean(paragraph).split()
+            line = ""
+            for word in words:
+                if probe.textlength((line + " " + word).strip(), font=font(29)) > 910 and line:
+                    lines.append(line)
+                    line = word
+                else:
+                    line = (line + " " + word).strip()
+            if line:
+                lines.append(line)
+        if len(lines) > 19:
+            lines = lines[:18] + ["Consulta las instrucciones completas en el mensaje."]
+    height = 630 + (96 + len(lines) * 37 if lines else 0)
+    image = Image.new("RGB", (width, height), "#07111e")
+    draw = ImageDraw.Draw(image)
+    for y in range(height):
+        t = y / max(height - 1, 1)
+        draw.line((0, y, width, y), fill=(5 + int(5*t), 12 + int(12*t), 25 + int(22*t)))
+    # Layered light sources and crystalline facets.
+    glow = Image.new("RGB", image.size)
+    gd = ImageDraw.Draw(glow)
+    gd.ellipse((-350, -260, 490, 410), fill=(8, 60, 129))
+    gd.ellipse((700, -180, 1350, 510), fill=(6, 52, 114))
+    gd.ellipse((760, height-290, 1400, height+160), fill=(4, 40, 90))
+    glow = glow.filter(ImageFilter.GaussianBlur(105))
+    from PIL import ImageChops
+    image = ImageChops.add(image, glow)
+    draw = ImageDraw.Draw(image)
+    for points, color in [
+        ([(0,0),(290,0),(0,220)],"#112e4d"),
+        ([(0,0),(175,0),(0,115)],"#214b70"),
+        ([(1080,0),(885,0),(1080,210)],"#102e51"),
+        ([(1080,0),(1020,0),(1080,91)],"#39749a"),
+        ([(0,height),(0,height-140),(150,height)],"#123358"),
+        ([(1080,height),(895,height),(1080,height-192)],"#153b5e"),
+    ]:
+        draw.polygon(points, fill=color)
+    draw.rounded_rectangle((16, 16, 1063, height-17), radius=39, outline="#467dac", width=2)
+    draw.rounded_rectangle((23, 23, 1056, height-24), radius=34, outline="#1b436a", width=2)
+    for xy in [(28,145,145,28),(935,28,1052,145),(28,height-145,145,height-28),(935,height-28,1052,height-145)]:
+        draw.line(xy, fill="#63bfff", width=3)
+
+    def fitted(value, xy, size, max_width, fill="#edf7ff", bold=False):
+        value = " ".join(clean(value).split())
+        while size > 16 and draw.textlength(value, font=font(size, bold)) > max_width:
             size -= 1
         if draw.textlength(value, font=font(size, bold)) > max_width:
             while value and draw.textlength(value + "…", font=font(size, bold)) > max_width:
@@ -530,41 +575,66 @@ def premium_license_card(name, rows, cover=None, receipt=False):
             value += "…"
         draw.text(xy, value, font=font(size, bold), fill=fill)
 
-    draw.rounded_rectangle((54, 57, 190, 193), radius=26, fill="#112c48", outline="#4789b8", width=2)
+    def glass(x, y, w, h, accent="#62baff", green=False):
+        draw.rounded_rectangle((x-2,y-2,x+w+2,y+h+2), radius=24, outline="#284b6f", width=3)
+        tile = Image.new("RGB", (w,h))
+        td = ImageDraw.Draw(tile)
+        for j in range(h):
+            t = j / max(h-1,1)
+            base = (13+int(10*(1-t)), 31+int(21*(1-t)), 45+int(28*(1-t)))
+            if green:
+                base = (9+int(7*(1-t)), 37+int(19*(1-t)), 39+int(15*(1-t)))
+            td.line((0,j,w,j), fill=base)
+        mask = Image.new("L",(w,h))
+        ImageDraw.Draw(mask).rounded_rectangle((0,0,w-1,h-1), radius=22, fill=255)
+        image.paste(tile,(x,y),mask)
+        draw.rounded_rectangle((x,y,x+w-1,y+h-1), radius=22, outline=accent, width=2)
+        draw.line((x+24,y+2,x+w-24,y+2), fill="#c1e9ff" if not green else "#b6ffe2", width=2)
+        draw.line((x+24,y+h-3,x+w-24,y+h-3), fill="#285e88", width=2)
+
+    fitted("RS SYSTEMS   /   " + ("LICENCIA ENTREGADA" if receipt else "LICENCIA PREMIUM"),
+           (49,43), 29, 980, "#cdeeff", True)
+    draw.line((48,88,1031,88), fill="#3b83c4", width=2)
+    glass(53,110,220,205)
     if cover:
         try:
             with Image.open(io.BytesIO(cover)) as source:
-                logo = ImageOps.contain(source.convert("RGB"), (122, 122))
-                image.paste(logo, (122 - logo.width // 2, 125 - logo.height // 2))
+                logo = ImageOps.fit(source.convert("RGB"), (204,189))
+                mask = Image.new("L",logo.size)
+                ImageDraw.Draw(mask).rounded_rectangle((0,0,203,188),radius=17,fill=255)
+                image.paste(logo,(61,118),mask)
         except (OSError, ValueError):
             cover = None
     if not cover:
-        draw.text((122, 124), "RS", font=font(50, True), fill="#9cddff", anchor="mm")
+        draw.text((163,205),"RS",font=font(76,True),fill="#b8e7ff",anchor="mm")
+        draw.text((163,268),"SYSTEMS",font=font(22,True),fill="#8ac6fa",anchor="mm")
 
-    draw.text((218, 62), "R S   S Y S T E M S", font=font(25, True), fill="#c5eaff")
-    draw.text((218, 101), "SECURE LICENSE DELIVERY" if receipt else "PREMIUM LICENSE STORE",
-              font=font(21), fill="#8cb8dc")
-    fitted(name, (218, 143), 37, 680, "#f1f7ff", True)
-    draw.line((54, 215, 906, 215), fill="#376e9c", width=2)
-    status = "LICENCIA ENTREGADA" if receipt else "LICENCIA DIGITAL"
-    draw.rounded_rectangle((54, 231, 906, 280), radius=16, fill="#123c43" if receipt else "#14395a")
-    draw.text((76, 243), status, font=font(23, True), fill="#a0ffe0" if receipt else "#b9e5ff")
+    fitted("SECURE LICENSE DELIVERY" if receipt else "PREMIUM LICENSE STORE",
+           (302,121),22,717,"#83c9ff",True)
+    fitted(name,(299,169),45,728,"#f3f9ff",True)
+    glass(302,238,716,61,accent="#43cba1" if receipt else "#5ca7e8",green=receipt)
+    fitted("COMPRA EXITOSA  /  ENTREGA PRIVADA" if receipt else "ACCESO DIGITAL  /  RS SYSTEMS",
+           (324,254),24,670,"#a4ffdc" if receipt else "#bce5ff",True)
 
-    for idx, (label, value) in enumerate(rows):
-        col, row = idx % 2, idx // 2
-        x, y = 54 + col * 434, 300 + row * 116
-        draw.rounded_rectangle((x, y, x + 418, y + 102), radius=19,
-                               fill="#10263d", outline="#285378", width=2)
-        fitted(label, (x + 20, y + 13), 19, 378, "#9fc4e5", True)
-        fitted(value, (x + 20, y + 43), 33, 378, "#ffffff", True)
+    for idx,(label,value) in enumerate(rows):
+        col,row = idx%2,idx//2
+        x,y = 53+col*489,337+row*113
+        green = (label == "ESTADO" and value == "DISPONIBLE") or label in ("PRECIO SOCIO","SALDO RESTANTE")
+        glass(x,y,475,99,accent="#45bfa8" if green else "#619bce",green=green)
+        fitted(label,(x+22,y+11),19,430,"#a6c7e4",True)
+        fitted(value,(x+22,y+39),36,430,"#a9ffde" if green else "#f1f8ff",True)
 
-    draw.line((54, 553, 906, 553), fill="#285378", width=2)
-    fitted("CLAVE PRIVADA  /  Copia tu key desde el mensaje" if receipt
-           else "ACCESO DIGITAL  /  Confirma tu compra en Telegram",
-           (54, 572), 23, 850, "#c4dfff", True)
-    draw.text((54, 606), "© 2026 RS SYSTEMS  •  PREMIUM SERVICES", font=font(17), fill="#829eb9")
+    if lines:
+        top = 569
+        glass(53,top,964,73+len(lines)*37)
+        fitted("GUÍA DE ACTIVACIÓN  /  RS SYSTEMS",(75,top+15),26,915,"#9fdbff",True)
+        draw.line((75,top+53,994,top+53),fill="#386b97",width=2)
+        for i,line in enumerate(lines):
+            fitted(line,(75,top+63+i*37),29,918,"#e4f1ff")
+    footer_y = height-48
+    fitted("© 2026 RS SYSTEMS  •  PRIVATE DIGITAL SERVICES",(53,footer_y),20,970,"#9ab8d4",True)
     output = io.BytesIO()
-    image.save(output, format="JPEG", quality=92, optimize=True)
+    image.save(output,format="JPEG",quality=93,optimize=True)
     return output.getvalue()
 
 
@@ -582,15 +652,42 @@ async def send_premium_license_receipt(message, sale):
             premium_license_card, sale["product_name"],
             [("REFERENCIA", f"#{sale['order_id']}"), ("DURACIÓN", f"{sale['duration_days']} días"),
              ("VENCIMIENTO", format_date(sale["expires_at"])), ("SALDO RESTANTE", money(sale["balance_cents"]))],
-            cover, True)
+            cover, True, sale["instructions"])
         photo = io.BytesIO(picture)
         photo.name = "rs-license-receipt.jpg"
-        # Telegram captions are shorter than ordinary text. Never truncate the key
-        # or administrator-defined activation instructions.
-        if len(developer_text(body).encode("utf-16-le")) // 2 <= 1024:
-            await message.reply_photo(photo, caption=body, reply_markup=buttons, parse_mode=ParseMode.HTML)
+        # Keep custom templates intact. Default delivery puts the key directly
+        # under the artwork; long activation text is sent separately, collapsed.
+        if db.private_setting("key_receipt_template_html"):
+            if len(developer_text(body).encode("utf-16-le")) // 2 <= 1024:
+                await message.reply_photo(photo, caption=body, reply_markup=buttons, parse_mode=ParseMode.HTML)
+                return
+            await message.reply_photo(photo)
+        else:
+            title = db.private_setting("key_receipt_title_html") or html.escape(
+                db.private_setting("key_receipt_title") or DEFAULT_KEY_RECEIPT_TITLE)
+            caption = (
+                f"<b>{title}</b>\n"
+                f"🔑 <code>{html.escape(key)}</code>\n"
+                f"Referencia: <code>#{sale['order_id']}</code>\n"
+                f"Vence: {format_date(sale['expires_at'])}"
+            )
+            instructions = html.escape(str(sale["instructions"] or ""))
+            footer = db.private_setting("key_receipt_footer_html") or html.escape(
+                db.private_setting("key_receipt_footer") or "")
+            detail = "\n\n" + "<blockquote expandable>" + instructions + "</blockquote>" if instructions else ""
+            if footer:
+                detail += "\n\n" + footer
+            full_caption = caption + detail
+            if len(developer_text(full_caption).encode("utf-16-le")) // 2 <= 1024:
+                await message.reply_photo(photo, caption=full_caption, reply_markup=buttons, parse_mode=ParseMode.HTML)
+                return
+            await message.reply_photo(photo, caption=caption, reply_markup=buttons, parse_mode=ParseMode.HTML)
+            if detail:
+                try:
+                    await reply_with_icons(message, "<b>Guía de activación</b>" + detail)
+                except BadRequest:
+                    await reply_with_icons(message, "<b>Guía de activación</b>\n" + instructions + "\n\n" + footer)
             return
-        await message.reply_photo(photo)
     except Exception as exc:
         log.warning("Premium receipt fallback: %s", type(exc).__name__)
     try:
@@ -3124,10 +3221,10 @@ async def callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             await query.answer("Producto no disponible", show_alert=True)
             return
         await query.answer()
-        keys = InlineKeyboardMarkup([[
-            emoji_button("✅ Confirmar compra", "confirm_purchase", callback_data=f"confirm:{product_id}", style="success"),
-            InlineKeyboardButton("❌ Cancelar", callback_data="cancel", style="danger"),
-        ]])
+        keys = InlineKeyboardMarkup([
+            [emoji_button("✅ Confirmar compra", "confirm_purchase", callback_data=f"confirm:{product_id}", style="success")],
+            [InlineKeyboardButton("❌ Cancelar", callback_data="cancel", style="danger")],
+        ])
         caption = (
             "💎 <b>RS SYSTEMS · LICENCIA PREMIUM</b>\n\n"
             f"📦 <b>{product_name_html(p)}</b>\n"
@@ -3155,6 +3252,13 @@ async def callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                  ("ESTADO", "DISPONIBLE" if p["stock"] > 0 else "AGOTADO")],
                 cover or randy_cover())
             cover_name = "rs-license-offer.jpg"
+            # The graphic already contains price, stock, duration and status.
+            # Keep the product description and a short native confirmation.
+            caption = (
+                f"<b>{product_name_html(p)}</b>\n\n"
+                f"{html.escape(p['description']) if p['description'] else 'Entrega automática inmediata'}\n\n"
+                "¿Confirmar compra?"
+            )
         except Exception as exc:
             log.warning("Premium offer fallback: %s", type(exc).__name__)
         if cover:
