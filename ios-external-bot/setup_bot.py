@@ -1,5 +1,5 @@
 """Temporary Telegram setup service. No orders or license calls in setup mode."""
-import os, json, hashlib, hmac, urllib.request, threading, time, logging, re, secrets
+import os, json, hashlib, hmac, urllib.request, urllib.error, threading, time, logging, re, secrets
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 
 TOKEN=os.getenv("TELEGRAM_BOT_TOKEN","")
@@ -92,6 +92,28 @@ def available(action):
     if check!="conexión PostgreSQL verificada": return check
     return None
 
+KNOWN_CODES={"INVALID_SELLER_KEY","INVALID_SELLER_SECRET","INVALID_LICENSE","HWID_MISMATCH","EXPIRED","MAINTENANCE","VERSION_BLOCKED","AUTH_MODE_MISMATCH","OK","CLAIMED"}
+def api_code(data):
+    if not isinstance(data,dict): return "NO_JSON_OBJECT"
+    value=data.get("code")
+    if not isinstance(value,str) and isinstance(data.get("error"),dict): value=data["error"].get("code")
+    return value if isinstance(value,str) and value in KNOWN_CODES else "UNRECOGNIZED_CODE"
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self,*args,**kwargs): return None
+
+def pending_operations(uid):
+    if database_probe()!="conexión PostgreSQL verificada": return "PostgreSQL no disponible."
+    import psycopg
+    try:
+        with psycopg.connect(os.environ["DATABASE_URL"].strip(),connect_timeout=5) as conn:
+            if conn.execute("SELECT to_regclass('rs_owner_license_actions')").fetchone()[0] is None:
+                return "No hay operaciones registradas."
+            rows=conn.execute("SELECT update_id,action,status FROM rs_owner_license_actions WHERE actor=%s ORDER BY created_at DESC LIMIT 10",(uid,)).fetchall()
+        return "📋 Últimas operaciones\n"+("\n".join(str(i)+" · "+a+" · "+s for i,a,s in rows) if rows else "Sin operaciones.")
+    except Exception:
+        return "No se pudo consultar el historial."
+
 def perform(uid,update,action,argument):
     blocked=available(action)
     if blocked: return "⚠ "+blocked
@@ -111,15 +133,31 @@ def perform(uid,update,action,argument):
     if not path.startswith("/api/"): path="/api"+path
     try:
         req=urllib.request.Request("https://zentryauth.com"+path,data=json.dumps(payload).encode(),headers={"Content-Type":"application/json","X-Seller-Key":os.environ["ZENTRY_SELLER_KEY"],"X-Seller-Secret":os.environ["ZENTRY_SELLER_SECRET"]},method="POST")
-        with urllib.request.urlopen(req,timeout=15) as res: data=json.load(res)
-        if data.get("success") is not True: raise RuntimeError("Unconfirmed API result")
-        key=data.get("data",{}).get("license_key") if action=="create" else None
-        if action=="create" and not isinstance(key,str): raise RuntimeError("Missing license")
+        # Do not follow redirects carrying seller credentials; never retry a mutation automatically.
+        with urllib.request.build_opener(NoRedirect()).open(req,timeout=15) as res:
+            http_status=res.status
+            data=json.loads(res.read(262144))
+        code=api_code(data)
+        logging.info("ZentryAuth operation %s action=%s HTTP=%s code=%s success=%s",update,action,http_status,code,isinstance(data,dict) and data.get("success") is True)
+        if not isinstance(data,dict) or data.get("success") is not True:
+            raise RuntimeError("API_SUCCESS_NOT_CONFIRMED")
+        details=data.get("data")
+        key=details.get("license_key") if action=="create" and isinstance(details,dict) else None
+        if action=="create" and (not isinstance(key,str) or not key.strip()):
+            logging.warning("ZentryAuth operation %s success response lacks documented license_key",update)
+            raise RuntimeError("MISSING_LICENSE_KEY")
         with psycopg.connect(os.environ["DATABASE_URL"].strip(),connect_timeout=5) as conn:
             conn.execute("UPDATE rs_owner_license_actions SET status='completed' WHERE update_id=%s",(update,))
         return "✅ "+LABELS[action]+": completado por ZentryAuth."+(("\nKey: "+key+"\nDuración: "+argument+" días") if key else "")
-    except Exception:
-        logging.warning("Owner license operation %s needs review",update)
+    except urllib.error.HTTPError as exc:
+        try: code=api_code(json.loads(exc.read(16384)))
+        except Exception: code="NO_JSON_OBJECT"
+        logging.warning("ZentryAuth operation %s HTTP=%s code=%s",update,exc.code,code)
+        if exc.code==401 and code in ("INVALID_SELLER_KEY","INVALID_SELLER_SECRET"):
+            return "⚠ ZentryAuth rechazó la autenticación: "+code+". Revisa las credenciales en Render. Operación: "+str(update)
+        return "⚠ ZentryAuth HTTP "+str(exc.code)+" · "+code+". Revisa el panel antes de repetir. Operación: "+str(update)
+    except Exception as exc:
+        logging.warning("Owner license operation %s needs review; exception=%s",update,type(exc).__name__)
         return "⚠ Resultado no confirmado. Revisa ZentryAuth antes de repetir. Operación: "+str(update)
 
 def owner_action(uid,update,words):
@@ -207,7 +245,7 @@ class Handler(BaseHTTPRequestHandler):
                 cmd=cmd[0].split("@")[0].lower()
                 owner=uid in ADMINS
                 markup={"keyboard":[[{"text":"/status"},{"text":"/id"}]],"resize_keyboard":True}
-                if owner: markup["keyboard"] += [[{"text":"🔑 Crear key"},{"text":"🔄 Reset HWID"}],[{"text":"🔒 Bloquear key"},{"text":"🔓 Desbloquear key"}],[{"text":"/admin"}]]
+                if owner: markup["keyboard"] += [[{"text":"🔑 Crear key"},{"text":"🔄 Reset HWID"}],[{"text":"🔒 Bloquear key"},{"text":"🔓 Desbloquear key"}],[{"text":"/admin"},{"text":"/operations"}]]
                 raw=m.get("text","").strip()
                 shortcuts={v:k for k,v in LABELS.items()}
                 if owner and raw in shortcuts:
@@ -222,6 +260,7 @@ class Handler(BaseHTTPRequestHandler):
                     entry=pending.get(uid)
                     if entry and time.monotonic()<=entry[3] and (cmd in ("/create","/reset","/ban","/unban","/confirm")) and ("/confirm "+entry[0]) in message:
                         markup=confirmation_markup(entry[0])
+                elif cmd=="/operations" and owner: message=pending_operations(uid)
                 elif cmd=="/id": message="Tu ID de Telegram: "+str(uid)
                 elif cmd=="/admin":
                     if not owner: message="🔒 Acceso restringido al propietario."
