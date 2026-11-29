@@ -2,10 +2,10 @@
 import os, json, hashlib, hmac, urllib.request, threading, time, logging
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 
-TOKEN=os.environ["TELEGRAM_BOT_TOKEN"]
+TOKEN=os.getenv("TELEGRAM_BOT_TOKEN","")
 EXPECTED="ios_externalabot"
 SECRET=hmac.new(TOKEN.encode(),b"rs-external-webhook-v1",hashlib.sha256).hexdigest()
-BASE=os.environ["RENDER_EXTERNAL_URL"].rstrip("/")
+BASE=os.getenv("RENDER_EXTERNAL_URL","").rstrip("/")
 ready=False
 seen=set()
 lock=threading.Lock()
@@ -20,6 +20,9 @@ def tg(method, **data):
 
 def register():
     global ready
+    if not TOKEN or not BASE:
+        logging.info("Waiting for Telegram configuration")
+        return
     while not ready:
         try:
             bot=tg("getMe")
@@ -38,9 +41,10 @@ class Handler(BaseHTTPRequestHandler):
     def reply(self,status,body=b""):
         self.send_response(status);self.end_headers();self.wfile.write(body)
     def do_GET(self):
-        self.reply(200 if ready else 503,b"setup-ready" if ready else b"starting")
+        if self.path=="/ready": return self.reply(200 if ready else 503,b"setup-ready" if ready else b"not-configured")
+        self.reply(200,b"RS EXTERNAL IOS setup service")
     def do_POST(self):
-        if self.path!="/telegram" or not hmac.compare_digest(self.headers.get("X-Telegram-Bot-Api-Secret-Token",""),SECRET):
+        if not ready or not TOKEN or self.path!="/telegram" or not hmac.compare_digest(self.headers.get("X-Telegram-Bot-Api-Secret-Token",""),SECRET):
             return self.reply(403)
         try:
             n=int(self.headers.get("Content-Length","0"))
