@@ -40,6 +40,40 @@ def register():
             logging.warning("Telegram setup failed; retrying")
             time.sleep(10)
 
+def database_probe():
+    url=os.getenv("DATABASE_URL","")
+    if not url:
+        return "DATABASE_URL pendiente"
+    if not url.startswith(("postgresql://","postgres://")):
+        return "DATABASE_URL no es una URL PostgreSQL"
+    try:
+        import psycopg
+    except ImportError:
+        return "dependencia psycopg no instalada"
+    try:
+        with psycopg.connect(url,connect_timeout=5) as conn:
+            conn.execute("SELECT 1").fetchone()
+        return "conexión PostgreSQL verificada"
+    except Exception as exc:
+        return "conexión PostgreSQL fallida ("+type(exc).__name__+")"
+
+def prepare_database():
+    if not os.getenv("DATABASE_URL"):
+        logging.info("Database configuration pending")
+        return
+    try:
+        import psycopg
+    except ImportError:
+        # Compatibility fallback until the Render build command installs requirements.
+        import subprocess, sys
+        from pathlib import Path
+        try:
+            subprocess.run([sys.executable,"-m","pip","install","--disable-pip-version-check","-r",str(Path(__file__).with_name("requirements.txt"))],check=True,timeout=90,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+        except Exception:
+            logging.warning("Database driver installation failed; configure build command")
+            return
+    logging.info("Database check: %s",database_probe())
+
 def available(action):
     if not (os.getenv("ZENTRY_SELLER_KEY") and os.getenv("ZENTRY_SELLER_SECRET")):
         return "Faltan credenciales de ZentryAuth en Render."
@@ -53,6 +87,8 @@ def available(action):
         import psycopg
     except ImportError:
         return "Falta instalar psycopg en el despliegue."
+    check=database_probe()
+    if check!="conexión PostgreSQL verificada": return check
     return None
 
 def perform(uid,update,action,argument):
@@ -157,6 +193,7 @@ class Handler(BaseHTTPRequestHandler):
                     if owner:
                         missing=[k for k in ("ZENTRY_SELLER_KEY","ZENTRY_SELLER_SECRET","DATABASE_URL") if not os.getenv(k)]
                         message+="\nConfiguración: "+(", ".join(missing) if missing else "credenciales presentes (sin verificar)")
+                        message+="\nPostgreSQL: "+database_probe()
                         message+="\nCrear / Reset: "+(available("create") or "listo para solicitar confirmación; API sin probar")
                         message+="\nBloqueo / Desbloqueo: rutas pendientes de verificar."
                 elif cmd in ("/start","/menu","/help"):
@@ -173,4 +210,5 @@ class Handler(BaseHTTPRequestHandler):
 if __name__=="__main__":
     server=ThreadingHTTPServer(("0.0.0.0",int(os.getenv("PORT","10000"))),Handler)
     threading.Thread(target=register,daemon=True).start()
+    threading.Thread(target=prepare_database,daemon=True).start()
     server.serve_forever()
