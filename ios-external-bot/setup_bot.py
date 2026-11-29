@@ -33,7 +33,7 @@ def register():
             if bot.get("username","").lower()!=EXPECTED:
                 logging.error("Unexpected bot identity; refusing to register webhook")
                 return
-            tg("setWebhook",url=BASE+"/telegram",secret_token=SECRET,allowed_updates=["message"])
+            tg("setWebhook",url=BASE+"/telegram",secret_token=SECRET,allowed_updates=["message","callback_query"])
             ready=True
             logging.info("Verified Telegram bot identity and registered webhook")
         except Exception:
@@ -125,11 +125,15 @@ def perform(uid,update,action,argument):
 def owner_action(uid,update,words):
     command=words[0].split("@")[0].lower()
     if command=="/cancel":
+        if len(words)>1 and (not pending.get(uid) or not hmac.compare_digest(pending[uid][0],words[1])):
+            return "Esta confirmación ya no está vigente."
         pending.pop(uid,None)
         return "Operación cancelada."
     if command=="/confirm":
         entry=pending.get(uid)
-        if len(words)!=2 or not entry or entry[0]!=words[1] or time.monotonic()>entry[3]:
+        if len(words)==1 and entry and time.monotonic()<=entry[3]:
+            return "Pulsa el botón Confirmar del mensaje anterior o escribe /confirm "+entry[0]+". No se ha generado ninguna key."
+        if len(words)!=2 or not entry or not hmac.compare_digest(entry[0],words[1]) or time.monotonic()>entry[3]:
             return "Confirmación inválida o vencida. Inicia otra operación."
         pending.pop(uid,None)
         return perform(uid,update,entry[1],entry[2])
@@ -145,7 +149,34 @@ def owner_action(uid,update,words):
     code=secrets.token_hex(4)
     pending[uid]=(code,action,arg,time.monotonic()+120)
     target=arg+" días" if action=="create" else "key terminada en "+arg[-4:]
-    return LABELS[action]+" · "+target+"\nConfirma en 2 minutos: /confirm "+code+"\n/cancel — Cancelar."
+    return LABELS[action]+" · "+target+"\nConfirma con el botón en los próximos 2 minutos.\nAlternativa manual: /confirm "+code
+
+def confirmation_markup(code):
+    return {"inline_keyboard":[[{"text":"✅ Confirmar","callback_data":"confirm:"+code},{"text":"❌ Cancelar","callback_data":"cancel:"+code}]]}
+
+def process_callback(u):
+    q=u["callback_query"]
+    m=q.get("message",{})
+    uid=q.get("from",{}).get("id")
+    if uid not in ADMINS or m.get("chat",{}).get("type")!="private" or m.get("chat",{}).get("id")!=uid:
+        tg("answerCallbackQuery",callback_query_id=q["id"],text="Acceso restringido.")
+        return
+    match=re.fullmatch(r"(confirm|cancel):([0-9a-f]{8})",q.get("data",""))
+    if not match:
+        tg("answerCallbackQuery",callback_query_id=q["id"],text="Acción inválida.")
+        return
+    with lock:
+        entry=pending.get(uid)
+        if not entry or time.monotonic()>entry[3] or not hmac.compare_digest(entry[0],match[2]):
+            tg("answerCallbackQuery",callback_query_id=q["id"],text="Confirmación vencida o utilizada.",show_alert=True)
+            return
+        tg("answerCallbackQuery",callback_query_id=q["id"],text="Procesando…")
+        result=owner_action(uid,u["update_id"],["/"+match[1],match[2]])
+        try:
+            tg("editMessageReplyMarkup",chat_id=uid,message_id=m["message_id"],reply_markup={"inline_keyboard":[]})
+        except Exception:
+            logging.warning("Could not clear confirmation buttons")
+        tg("sendMessage",chat_id=uid,text=result,protect_content=True)
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self,*args): pass
@@ -160,7 +191,11 @@ class Handler(BaseHTTPRequestHandler):
         try:
             n=int(self.headers.get("Content-Length","0"))
             if not 0<n<=262144: return self.reply(400)
-            u=json.loads(self.rfile.read(n));m=u.get("message",{})
+            u=json.loads(self.rfile.read(n))
+            if "callback_query" in u:
+                process_callback(u)
+                return self.reply(200)
+            m=u.get("message",{})
             if m.get("chat",{}).get("type")!="private": return self.reply(200)
             uid=m["chat"]["id"]
             if m.get("from",{}).get("id")!=uid: return self.reply(200)
@@ -184,6 +219,9 @@ class Handler(BaseHTTPRequestHandler):
                         message="Envía /"+action+" KEY para "+LABELS[action].split(" ",1)[1]+". Se solicitará confirmación."
                 elif owner and cmd in ("/create","/reset","/ban","/unban","/confirm","/cancel"):
                     message=owner_action(uid,update,m.get("text","").split())
+                    entry=pending.get(uid)
+                    if entry and time.monotonic()<=entry[3] and (cmd in ("/create","/reset","/ban","/unban","/confirm")) and ("/confirm "+entry[0]) in message:
+                        markup=confirmation_markup(entry[0])
                 elif cmd=="/id": message="Tu ID de Telegram: "+str(uid)
                 elif cmd=="/admin":
                     if not owner: message="🔒 Acceso restringido al propietario."
@@ -200,7 +238,7 @@ class Handler(BaseHTTPRequestHandler):
                 elif cmd in ("/start","/menu","/help"):
                     message="◈ RS EXTERNAL IOS\nLICENSE SYSTEM · RS SYSTEMS\n━━━━━━━━━━━━━━\n"+("👑 Bienvenido, propietario.\n/admin — Panel de configuración.\n" if owner else "Bienvenido.\n")+"Servicio en configuración.\nLas compras y la generación de keys todavía están desactivadas."
                 else: message="Sistema en configuración. Usa /start."
-                tg("sendMessage",chat_id=uid,text=message,reply_markup=markup)
+                tg("sendMessage",chat_id=uid,text=message,reply_markup=markup,protect_content=True)
                 if len(seen)>=4096: seen.clear()
                 seen.add(update)
             return self.reply(200)
