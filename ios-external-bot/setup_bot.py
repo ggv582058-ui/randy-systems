@@ -4,6 +4,7 @@ from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 
 TOKEN=os.getenv("TELEGRAM_BOT_TOKEN","")
 EXPECTED="ios_externalabot"
+ADMINS={int(x.strip()) for x in os.getenv("ADMIN_IDS","").split(",") if x.strip().isdigit()}
 SECRET=hmac.new(TOKEN.encode(),b"rs-external-webhook-v1",hashlib.sha256).hexdigest()
 BASE=os.getenv("RENDER_EXTERNAL_URL","").rstrip("/")
 ready=False
@@ -52,17 +53,27 @@ class Handler(BaseHTTPRequestHandler):
             u=json.loads(self.rfile.read(n));m=u.get("message",{})
             if m.get("chat",{}).get("type")!="private": return self.reply(200)
             uid=m["chat"]["id"]
+            if m.get("from",{}).get("id")!=uid: return self.reply(200)
             cmd=m.get("text","").split()
             if not cmd: return self.reply(200)
             with lock:
                 update=u["update_id"]
                 if update in seen: return self.reply(200)
                 cmd=cmd[0].split("@")[0].lower()
+                owner=uid in ADMINS
+                markup={"keyboard":[[{"text":"/status"},{"text":"/id"}]],"resize_keyboard":True}
+                if owner: markup["keyboard"].append([{"text":"/admin"}])
                 if cmd=="/id": message="Tu ID de Telegram: "+str(uid)
+                elif cmd=="/admin":
+                    if not owner: message="🔒 Acceso restringido al propietario."
+                    else:
+                        message="👑 RS EXTERNAL IOS | OWNER\n━━━━━━━━━━━━━━\nAcceso de propietario autorizado.\nTelegram: conectado.\nZentryAuth: "+("credenciales presentes (sin verificar)" if os.getenv("ZENTRY_SELLER_KEY") and os.getenv("ZENTRY_SELLER_SECRET") else "pendiente")+"\nBase de datos: "+("configurada (sin verificar)" if os.getenv("DATABASE_URL") else "pendiente")+"\nVentas y licencias: desactivadas.\n/status — Estado del servicio."
+                elif cmd=="/status":
+                    message="◈ Estado del sistema\nTelegram: conectado.\nModo configuración. Compras desactivadas."
                 elif cmd in ("/start","/menu","/help"):
-                    message="◈ RS EXTERNAL IOS\nLICENSE SYSTEM · RS SYSTEMS\n━━━━━━━━━━━━━━\nServicio en configuración.\nLas compras y la generación de keys todavía están desactivadas.\n/id — Ver tu ID de Telegram."
-                else: message="Sistema en configuración. Usa /start o /id."
-                tg("sendMessage",chat_id=uid,text=message)
+                    message="◈ RS EXTERNAL IOS\nLICENSE SYSTEM · RS SYSTEMS\n━━━━━━━━━━━━━━\n"+("👑 Bienvenido, propietario.\n/admin — Panel de configuración.\n" if owner else "Bienvenido.\n")+"Servicio en configuración.\nLas compras y la generación de keys todavía están desactivadas."
+                else: message="Sistema en configuración. Usa /start."
+                tg("sendMessage",chat_id=uid,text=message,reply_markup=markup)
                 if len(seen)>=4096: seen.clear()
                 seen.add(update)
             return self.reply(200)
