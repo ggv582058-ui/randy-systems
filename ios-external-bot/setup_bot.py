@@ -80,7 +80,7 @@ def perform(uid,update,action,argument):
         if action=="create" and not isinstance(key,str): raise RuntimeError("Missing license")
         with psycopg.connect(os.environ["DATABASE_URL"],connect_timeout=5) as conn:
             conn.execute("UPDATE rs_owner_license_actions SET status='completed' WHERE update_id=%s",(update,))
-        return "✅ "+LABELS[action]+": completado por ZentryAuth."+(("\\nKey: "+key+"\\nDuración: "+argument+" días") if key else "")
+        return "✅ "+LABELS[action]+": completado por ZentryAuth."+(("\nKey: "+key+"\nDuración: "+argument+" días") if key else "")
     except Exception:
         logging.warning("Owner license operation %s needs review",update)
         return "⚠ Resultado no confirmado. Revisa ZentryAuth antes de repetir. Operación: "+str(update)
@@ -108,7 +108,7 @@ def owner_action(uid,update,words):
     code=secrets.token_hex(4)
     pending[uid]=(code,action,arg,time.monotonic()+120)
     target=arg+" días" if action=="create" else "key terminada en "+arg[-4:]
-    return LABELS[action]+" · "+target+"\\nConfirma en 2 minutos: /confirm "+code+"\\n/cancel — Cancelar."
+    return LABELS[action]+" · "+target+"\nConfirma en 2 minutos: /confirm "+code+"\n/cancel — Cancelar."
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self,*args): pass
@@ -153,7 +153,12 @@ class Handler(BaseHTTPRequestHandler):
                     else:
                         message="👑 RS EXTERNAL IOS | OWNER\n━━━━━━━━━━━━━━\nAcceso de propietario autorizado.\nTelegram: conectado.\nZentryAuth: "+("credenciales presentes (sin verificar)" if os.getenv("ZENTRY_SELLER_KEY") and os.getenv("ZENTRY_SELLER_SECRET") else "pendiente")+"\nBase de datos: "+("configurada (sin verificar)" if os.getenv("DATABASE_URL") else "pendiente")+"\nVentas: desactivadas.\nOperaciones de propietario: "+("habilitadas para verificar" if os.getenv("OWNER_LICENSE_ACTIONS")=="enabled" else "pendientes de configuración")+"\nUsa los botones para crear, resetear, bloquear o desbloquear.\n/status — Estado del servicio."
                 elif cmd=="/status":
-                    message="◈ Estado del sistema\nTelegram: conectado.\nModo configuración. Compras desactivadas."
+                    message="◈ Estado del sistema\nTelegram: conectado.\nCompras de socios: desactivadas."
+                    if owner:
+                        missing=[k for k in ("ZENTRY_SELLER_KEY","ZENTRY_SELLER_SECRET","DATABASE_URL") if not os.getenv(k)]
+                        message+="\nConfiguración: "+(", ".join(missing) if missing else "credenciales presentes (sin verificar)")
+                        message+="\nCrear / Reset: "+(available("create") or "listo para solicitar confirmación; API sin probar")
+                        message+="\nBloqueo / Desbloqueo: rutas pendientes de verificar."
                 elif cmd in ("/start","/menu","/help"):
                     message="◈ RS EXTERNAL IOS\nLICENSE SYSTEM · RS SYSTEMS\n━━━━━━━━━━━━━━\n"+("👑 Bienvenido, propietario.\n/admin — Panel de configuración.\n" if owner else "Bienvenido.\n")+"Servicio en configuración.\nLas compras y la generación de keys todavía están desactivadas."
                 else: message="Sistema en configuración. Usa /start."
