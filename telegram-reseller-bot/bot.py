@@ -446,7 +446,7 @@ def format_date(value: str) -> str:
     return datetime.fromisoformat(value).astimezone(timezone.utc).strftime("%d/%m/%Y %H:%M UTC")
 
 
-DEFAULT_KEY_RECEIPT_TITLE = "𝙍𝘼𝙉𝘿𝙔 𝙈𝙊𝘿 // 𝙆𝙀𝙔 𝘼𝘾𝙏𝙄𝙑𝘼𝘿𝘼"
+DEFAULT_KEY_RECEIPT_TITLE = "RS SYSTEMS · LICENCIA ENTREGADA"
 ANNOUNCEMENT_HEADING = "𝙍𝘼𝙉𝘿𝙔 𝙈𝙊𝘿 // 𝘼𝙑𝙄𝙎𝙊"
 
 
@@ -499,6 +499,104 @@ def key_receipt_text(sale: dict) -> str:
         f"{message_icon('receipt_activation', '📋')} <b>Activación</b>\n{html.escape(sale['instructions'])}\n\n"
         + footer_html
     )
+
+
+
+def premium_license_card(name, rows, cover=None, receipt=False):
+    """Render a private, data-driven license card; never rasterize the full key."""
+    from PIL import Image, ImageDraw, ImageFont, ImageOps
+
+    width, height = 960, 660
+    image = Image.new("RGB", (width, height), "#07111e")
+    draw = ImageDraw.Draw(image)
+    for y in range(height):
+        draw.line((0, y, width, y), fill=(5 + y // 110, 12 + y // 48, 23 + y // 24))
+    draw.rounded_rectangle((18, 18, 942, 642), radius=34, fill="#0b192b", outline="#4776a6", width=2)
+    draw.rounded_rectangle((30, 30, 930, 630), radius=28, outline="#183952", width=2)
+    draw.polygon(((31, 105), (106, 31), (155, 31), (31, 156)), fill="#12385d")
+    draw.line((31, 104, 104, 31), fill="#71d5ff", width=3)
+    draw.line((842, 629, 929, 542), fill="#2a91e8", width=3)
+
+    def font(size, bold=False):
+        return ImageFont.truetype("DejaVuSans-Bold.ttf" if bold else "DejaVuSans.ttf", size)
+
+    def fitted(value, xy, size, max_width, fill, bold=False):
+        value = " ".join(str(value or "").split())
+        while size > 15 and draw.textlength(value, font=font(size, bold)) > max_width:
+            size -= 1
+        if draw.textlength(value, font=font(size, bold)) > max_width:
+            while value and draw.textlength(value + "…", font=font(size, bold)) > max_width:
+                value = value[:-1]
+            value += "…"
+        draw.text(xy, value, font=font(size, bold), fill=fill)
+
+    draw.rounded_rectangle((54, 57, 190, 193), radius=26, fill="#112c48", outline="#4789b8", width=2)
+    if cover:
+        try:
+            with Image.open(io.BytesIO(cover)) as source:
+                logo = ImageOps.contain(source.convert("RGB"), (122, 122))
+                image.paste(logo, (122 - logo.width // 2, 125 - logo.height // 2))
+        except (OSError, ValueError):
+            cover = None
+    if not cover:
+        draw.text((122, 124), "RS", font=font(50, True), fill="#9cddff", anchor="mm")
+
+    draw.text((218, 62), "R S   S Y S T E M S", font=font(25, True), fill="#c5eaff")
+    draw.text((218, 101), "SECURE LICENSE DELIVERY" if receipt else "PREMIUM LICENSE STORE",
+              font=font(21), fill="#8cb8dc")
+    fitted(name, (218, 143), 37, 680, "#f1f7ff", True)
+    draw.line((54, 215, 906, 215), fill="#376e9c", width=2)
+    status = "LICENCIA ENTREGADA" if receipt else "LICENCIA DIGITAL"
+    draw.rounded_rectangle((54, 231, 906, 280), radius=16, fill="#123c43" if receipt else "#14395a")
+    draw.text((76, 243), status, font=font(23, True), fill="#a0ffe0" if receipt else "#b9e5ff")
+
+    for idx, (label, value) in enumerate(rows):
+        col, row = idx % 2, idx // 2
+        x, y = 54 + col * 434, 300 + row * 116
+        draw.rounded_rectangle((x, y, x + 418, y + 102), radius=19,
+                               fill="#10263d", outline="#285378", width=2)
+        fitted(label, (x + 20, y + 13), 19, 378, "#9fc4e5", True)
+        fitted(value, (x + 20, y + 43), 33, 378, "#ffffff", True)
+
+    draw.line((54, 553, 906, 553), fill="#285378", width=2)
+    fitted("CLAVE PRIVADA  /  Copia tu key desde el mensaje" if receipt
+           else "ACCESO DIGITAL  /  Confirma tu compra en Telegram",
+           (54, 572), 23, 850, "#c4dfff", True)
+    draw.text((54, 606), "© 2026 RS SYSTEMS  •  PREMIUM SERVICES", font=font(17), fill="#829eb9")
+    output = io.BytesIO()
+    image.save(output, format="JPEG", quality=92, optimize=True)
+    return output.getvalue()
+
+
+async def send_premium_license_receipt(message, sale):
+    """Preserve the editable receipt and native copy; fall back to plain text."""
+    from telegram import CopyTextButton
+
+    body = key_receipt_text(sale)
+    key = str(sale["key"])
+    buttons = (InlineKeyboardMarkup([[InlineKeyboardButton("Copiar key", copy_text=CopyTextButton(key))]])
+               if 1 <= len(key) <= 256 else None)
+    try:
+        cover = randy_cover()
+        picture = await asyncio.to_thread(
+            premium_license_card, sale["product_name"],
+            [("REFERENCIA", f"#{sale['order_id']}"), ("DURACIÓN", f"{sale['duration_days']} días"),
+             ("VENCIMIENTO", format_date(sale["expires_at"])), ("SALDO RESTANTE", money(sale["balance_cents"]))],
+            cover, True)
+        photo = io.BytesIO(picture)
+        photo.name = "rs-license-receipt.jpg"
+        # Telegram captions are shorter than ordinary text. Never truncate the key
+        # or administrator-defined activation instructions.
+        if len(developer_text(body).encode("utf-16-le")) // 2 <= 1024:
+            await message.reply_photo(photo, caption=body, reply_markup=buttons, parse_mode=ParseMode.HTML)
+            return
+        await message.reply_photo(photo)
+    except Exception as exc:
+        log.warning("Premium receipt fallback: %s", type(exc).__name__)
+    try:
+        await reply_with_icons(message, body, reply_markup=buttons)
+    except BadRequest:
+        await reply_with_icons(message, body)
 
 
 def key_receipt_preview() -> str:
@@ -3027,11 +3125,11 @@ async def callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             return
         await query.answer()
         keys = InlineKeyboardMarkup([[
-            emoji_button("✅ Confirmar compra", "confirm_purchase", callback_data=f"confirm:{product_id}"),
-            InlineKeyboardButton("❌ Cancelar", callback_data="cancel"),
+            emoji_button("✅ Confirmar compra", "confirm_purchase", callback_data=f"confirm:{product_id}", style="success"),
+            InlineKeyboardButton("❌ Cancelar", callback_data="cancel", style="danger"),
         ]])
         caption = (
-            "💎 <b>PRODUCTO DIGITAL</b>\n━━━━━━━━━━━━━━━━━━\n"
+            "💎 <b>RS SYSTEMS · LICENCIA PREMIUM</b>\n\n"
             f"📦 <b>{product_name_html(p)}</b>\n"
             f"💵 Precio socio: <b>{money(p['effective_price_cents'])}</b>\n"
             f"⏳ Duración: <b>{p['duration_days']} días</b>\n"
@@ -3048,6 +3146,17 @@ async def callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             except Exception as exc:
                 log.warning("No se pudo mostrar sticker del producto %s: %s", product_id, exc)
         cover, cover_name = product_cover(p, media)
+        try:
+            cover = await asyncio.to_thread(
+                premium_license_card, p["name"],
+                [("PRECIO SOCIO", money(p["effective_price_cents"])),
+                 ("DURACIÓN", f"{p['duration_days']} días"),
+                 ("STOCK", str(p["stock"])),
+                 ("ESTADO", "DISPONIBLE" if p["stock"] > 0 else "AGOTADO")],
+                cover or randy_cover())
+            cover_name = "rs-license-offer.jpg"
+        except Exception as exc:
+            log.warning("Premium offer fallback: %s", type(exc).__name__)
         if cover:
             photo = io.BytesIO(cover)
             photo.name = cover_name
@@ -3095,7 +3204,7 @@ async def callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                 f"❌ {html.escape(str(exc))}\nNo se descontó saldo.", parse_mode=ParseMode.HTML)
             return
         await query.edit_message_reply_markup(reply_markup=None)
-        await reply_with_icons(query.message, key_receipt_text(sale))
+        await send_premium_license_receipt(query.message, sale)
         if sale["file"]:
             try:
                 stream = io.BytesIO(sale["file"]["file_data"])
