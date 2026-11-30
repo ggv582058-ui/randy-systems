@@ -9,6 +9,7 @@ import logging
 import os
 import plistlib
 import threading
+import shutil
 import zipfile
 from datetime import datetime, timezone
 import re
@@ -103,22 +104,22 @@ class HealthHandler(BaseHTTPRequestHandler):
             self.wfile.write(data)
             return
         if path == "/certificate/tutorial":
-            data = (Path(__file__).parent / "certificate-tutorial.mp4").read_bytes()
-            self.send_response(200)
-            self.send_header("Content-Type", "video/mp4")
-            self.send_header("Cache-Control", "public, max-age=86400")
-            self.send_header("Content-Length", str(len(data)))
-            self.end_headers()
-            self.wfile.write(data)
+            with (Path(__file__).parent / "certificate-tutorial.mp4").open("rb") as media:
+                self.send_response(200)
+                self.send_header("Content-Type", "video/mp4")
+                self.send_header("Cache-Control", "public, max-age=86400")
+                self.send_header("Content-Length", str(os.fstat(media.fileno()).st_size))
+                self.end_headers()
+                shutil.copyfileobj(media, self.wfile, length=64 * 1024)
             return
         if path == "/certificate/music":
-            data = (Path(__file__).parent / "certificate-ambient.m4a").read_bytes()
-            self.send_response(200)
-            self.send_header("Content-Type", "audio/mp4")
-            self.send_header("Cache-Control", "public, max-age=86400")
-            self.send_header("Content-Length", str(len(data)))
-            self.end_headers()
-            self.wfile.write(data)
+            with (Path(__file__).parent / "certificate-ambient.m4a").open("rb") as media:
+                self.send_response(200)
+                self.send_header("Content-Type", "audio/mp4")
+                self.send_header("Cache-Control", "public, max-age=86400")
+                self.send_header("Content-Length", str(os.fstat(media.fileno()).st_size))
+                self.end_headers()
+                shutil.copyfileobj(media, self.wfile, length=64 * 1024)
             return
         if path.startswith("/certificate/app/") or path.startswith("/certificate/manifest/"):
             parts = path.strip("/").split("/")
