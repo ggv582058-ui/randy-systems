@@ -1,4 +1,4 @@
-"""Temporary Telegram setup service. No orders or license calls in setup mode."""
+"""Owner-only RS Premium license administration via independent API."""
 import os, json, hashlib, hmac, urllib.request, urllib.error, threading, time, logging, re, secrets
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 
@@ -40,154 +40,91 @@ def register():
             logging.warning("Telegram setup failed; retrying")
             time.sleep(10)
 
-def database_probe():
-    url=os.getenv("DATABASE_URL","").strip()
-    if not url:
-        return "DATABASE_URL pendiente"
-    if not url.startswith(("postgresql://","postgres://")):
-        return "DATABASE_URL no es una URL PostgreSQL"
-    try:
-        import psycopg
-    except ImportError:
-        return "dependencia psycopg no instalada"
-    try:
-        with psycopg.connect(url,connect_timeout=5) as conn:
-            conn.execute("SELECT 1").fetchone()
-        return "conexión PostgreSQL verificada"
-    except Exception as exc:
-        return "conexión PostgreSQL fallida ("+type(exc).__name__+")"
-
-def prepare_database():
-    if not os.getenv("DATABASE_URL"):
-        logging.info("Database configuration pending")
-        return
-    try:
-        import psycopg
-    except ImportError:
-        # Compatibility fallback until the Render build command installs requirements.
-        import subprocess, sys
-        from pathlib import Path
-        try:
-            subprocess.run([sys.executable,"-m","pip","install","--disable-pip-version-check","-r",str(Path(__file__).with_name("requirements.txt"))],check=True,timeout=90,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
-        except Exception:
-            logging.warning("Database driver installation failed; configure build command")
-            return
-    try:
-        import psycopg
-        logging.info("PostgreSQL driver import verified")
-    except ImportError:
-        logging.warning("PostgreSQL driver import failed")
-    logging.info("Database check: %s",database_probe())
-
-def available(action):
-    if not (os.getenv("ZENTRY_SELLER_KEY") and os.getenv("ZENTRY_SELLER_SECRET")):
-        return "Faltan credenciales de ZentryAuth en Render."
-    if not os.getenv("DATABASE_URL"):
-        return "Falta configurar una base de datos persistente para registrar operaciones."
-    if os.getenv("OWNER_LICENSE_ACTIONS")!="enabled":
-        return "Las operaciones reales todavía no están habilitadas."
-    if action in ("ban","unban") and os.getenv("ZENTRY_"+action.upper()+"_PATH","") not in ("/api/seller/v1/licenses/"+action,"/seller/v1/licenses/"+action):
-        return "Falta verificar la ruta de esta operación en ZentryAuth."
-    check=database_probe()
-    if check!="conexión PostgreSQL verificada": return check
-    return None
-
-KNOWN_CODES={"INVALID_SELLER_KEY","INVALID_SELLER_SECRET","INVALID_LICENSE","HWID_MISMATCH","EXPIRED","MAINTENANCE","VERSION_BLOCKED","AUTH_MODE_MISMATCH","OK","CLAIMED"}
-def api_code(data):
-    if not isinstance(data,dict): return "NO_JSON_OBJECT"
-    value=data.get("code")
-    if not isinstance(value,str) and isinstance(data.get("error"),dict): value=data["error"].get("code")
-    return value if isinstance(value,str) and value in KNOWN_CODES else "UNRECOGNIZED_CODE"
-
+API="https://randy-rs-premium-api-h8ky.onrender.com"
+API_TOKEN=os.getenv("RS_BOT_TOKEN","").strip()
+LABELS.update({"extend":"📅 Renovar key","info":"🔎 Consultar key"})
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self,*args,**kwargs): return None
 
-def pending_operations(uid):
-    if database_probe()!="conexión PostgreSQL verificada": return "PostgreSQL no disponible."
-    import psycopg
+def api(path,payload):
+    if len(API_TOKEN)<32: raise RuntimeError("Falta configurar RS_BOT_TOKEN en Render.")
+    req=urllib.request.Request(API+"/admin/v1/keys"+path,data=json.dumps(payload).encode(),headers={"Content-Type":"application/json","X-RS-Admin-Token":API_TOKEN},method="POST")
     try:
-        with psycopg.connect(os.environ["DATABASE_URL"].strip(),connect_timeout=5) as conn:
-            if conn.execute("SELECT to_regclass('rs_owner_license_actions')").fetchone()[0] is None:
-                return "No hay operaciones registradas."
-            rows=conn.execute("SELECT update_id,action,status FROM rs_owner_license_actions WHERE actor=%s ORDER BY created_at DESC LIMIT 10",(uid,)).fetchall()
-        return "📋 Últimas operaciones\n"+("\n".join(str(i)+" · "+a+" · "+s for i,a,s in rows) if rows else "Sin operaciones.")
-    except Exception:
-        return "No se pudo consultar el historial."
+        with urllib.request.build_opener(NoRedirect()).open(req,timeout=25) as res:
+            result=json.load(res)
+        if not isinstance(result,dict): raise RuntimeError("Respuesta inválida de la API.")
+        return result
+    except urllib.error.HTTPError as e:
+        if e.code==401: raise RuntimeError("La API rechazó el token de Telegram.") from None
+        if e.code==404: raise RuntimeError("Licencia o ruta no encontrada.") from None
+        if e.code==400: raise RuntimeError("Datos inválidos.") from None
+        raise RuntimeError("API HTTP "+str(e.code)+". Comprueba el panel antes de repetir.") from None
+    except (urllib.error.URLError,TimeoutError):
+        raise RuntimeError("API no disponible o resultado incierto. No repitas sin consultar el panel.") from None
+
+def summary(row):
+    expiry=time.strftime("%Y-%m-%d %H:%M UTC",time.gmtime(int(row["expires_at"])))
+    return str(row.get("label") or "Sin nombre")+" · "+str(row.get("status",""))+"\nVence: "+expiry+"\nDispositivos: "+str(row.get("devices",0))+"/"+str(row.get("max_devices",1))+"\nID: "+str(row["id"])
+
+def list_keys(search="",offset=0):
+    try:
+        data=api("/list",{"search":search,"offset":offset})
+        rows=data.get("items",[])
+        output=["🔑 Licencias RS Premium"]
+        for row in rows[:10]: output.append(summary(row))
+        if not rows: output.append("Sin resultados.")
+        if len(rows)>10 or data.get("next_offset") is not None:
+            output.append("Más: /keys "+str(offset+10)+" "+search)
+        return "\n\n".join(output)[:4000]
+    except RuntimeError as e: return "⚠ "+str(e)
 
 def perform(uid,update,action,argument):
-    blocked=available(action)
-    if blocked: return "⚠ "+blocked
-    import psycopg
     try:
-        with psycopg.connect(os.environ["DATABASE_URL"].strip(),connect_timeout=5) as conn:
-            conn.execute("""CREATE TABLE IF NOT EXISTS rs_owner_license_actions(
-                update_id bigint PRIMARY KEY, actor bigint NOT NULL,
-                action text NOT NULL, status text NOT NULL,
-                created_at timestamptz NOT NULL DEFAULT now())""")
-            if not conn.execute("INSERT INTO rs_owner_license_actions(update_id,actor,action,status) VALUES(%s,%s,%s,'pending') ON CONFLICT DO NOTHING RETURNING update_id",(update,uid,action)).fetchone():
-                return "Operación ya registrada. No se repetirá."
+        if action=="create":
+            row=api("",argument)
+            if not isinstance(row.get("key"),str) or not row.get("id"): raise RuntimeError("Creación no confirmada. Consulta el panel antes de repetir.")
+            return "✅ Licencia RS Premium creada\nNombre: "+argument["label"]+"\nKey: "+row["key"]+"\nDías: "+str(argument["duration_days"])+"\nID: "+row["id"]+"\nGuarda la key; no puede recuperarse desde el servidor."
+        row=api("/manage",{"action":{"ban":"block","unban":"unblock"}.get(action,action),**argument})
+        return "✅ "+LABELS[action]+"\n"+summary(row)+("\nDispositivos liberados: "+str(row.get("detached",0)) if action=="reset" else "")
+    except RuntimeError as e: return "⚠ "+str(e)
     except Exception:
-        return "⚠ No se pudo registrar la operación. No se envió a ZentryAuth."
-    payload={"duration_type":"days","duration_value":int(argument),"key_prefix":os.getenv("LICENSE_PREFIX","RSIOS")} if action=="create" else {"license_key":argument}
-    path="/api/seller/v1/licenses/"+action if action in ("create","reset") else os.environ["ZENTRY_"+action.upper()+"_PATH"]
-    if not path.startswith("/api/"): path="/api"+path
-    try:
-        req=urllib.request.Request("https://zentryauth.com"+path,data=json.dumps(payload).encode(),headers={"Content-Type":"application/json","X-Seller-Key":os.environ["ZENTRY_SELLER_KEY"],"X-Seller-Secret":os.environ["ZENTRY_SELLER_SECRET"]},method="POST")
-        # Do not follow redirects carrying seller credentials; never retry a mutation automatically.
-        with urllib.request.build_opener(NoRedirect()).open(req,timeout=15) as res:
-            http_status=res.status
-            data=json.loads(res.read(262144))
-        code=api_code(data)
-        logging.info("ZentryAuth operation %s action=%s HTTP=%s code=%s success=%s",update,action,http_status,code,isinstance(data,dict) and data.get("success") is True)
-        if not isinstance(data,dict) or data.get("success") is not True:
-            raise RuntimeError("API_SUCCESS_NOT_CONFIRMED")
-        details=data.get("data")
-        key=details.get("license_key") if action=="create" and isinstance(details,dict) else None
-        if action=="create" and (not isinstance(key,str) or not key.strip()):
-            logging.warning("ZentryAuth operation %s success response lacks documented license_key",update)
-            raise RuntimeError("MISSING_LICENSE_KEY")
-        with psycopg.connect(os.environ["DATABASE_URL"].strip(),connect_timeout=5) as conn:
-            conn.execute("UPDATE rs_owner_license_actions SET status='completed' WHERE update_id=%s",(update,))
-        return "✅ "+LABELS[action]+": completado por ZentryAuth."+(("\nKey: "+key+"\nDuración: "+argument+" días") if key else "")
-    except urllib.error.HTTPError as exc:
-        try: code=api_code(json.loads(exc.read(16384)))
-        except Exception: code="NO_JSON_OBJECT"
-        logging.warning("ZentryAuth operation %s HTTP=%s code=%s",update,exc.code,code)
-        if exc.code==401 and code in ("INVALID_SELLER_KEY","INVALID_SELLER_SECRET"):
-            return "⚠ ZentryAuth rechazó la autenticación: "+code+". Revisa las credenciales en Render. Operación: "+str(update)
-        return "⚠ ZentryAuth HTTP "+str(exc.code)+" · "+code+". Revisa el panel antes de repetir. Operación: "+str(update)
-    except Exception as exc:
-        logging.warning("Owner license operation %s needs review; exception=%s",update,type(exc).__name__)
-        return "⚠ Resultado no confirmado. Revisa ZentryAuth antes de repetir. Operación: "+str(update)
+        logging.warning("RS Premium operation %s result unconfirmed",update)
+        return "⚠ Resultado no confirmado. Consulta el panel antes de repetir."
 
 def owner_action(uid,update,words):
     command=words[0].split("@")[0].lower()
-    if command=="/cancel":
-        if len(words)>1 and (not pending.get(uid) or not hmac.compare_digest(pending[uid][0],words[1])):
-            return "Esta confirmación ya no está vigente."
-        pending.pop(uid,None)
-        return "Operación cancelada."
-    if command=="/confirm":
+    if command in ("/cancel","/confirm"):
         entry=pending.get(uid)
-        if len(words)==1 and entry and time.monotonic()<=entry[3]:
-            return "Pulsa el botón Confirmar del mensaje anterior o escribe /confirm "+entry[0]+". No se ha generado ninguna key."
-        if len(words)!=2 or not entry or not hmac.compare_digest(entry[0],words[1]) or time.monotonic()>entry[3]:
-            return "Confirmación inválida o vencida. Inicia otra operación."
+        if not entry or len(words)!=2 or not hmac.compare_digest(entry[0],words[1]) or time.monotonic()>entry[3]:
+            return "Confirmación inválida o vencida."
         pending.pop(uid,None)
+        if command=="/cancel": return "Operación cancelada."
         return perform(uid,update,entry[1],entry[2])
-    action={"/create":"create","/reset":"reset","/ban":"ban","/unban":"unban"}.get(command)
+    action={"/create":"create","/reset":"reset","/ban":"ban","/unban":"unban","/extend":"extend","/info":"info"}.get(command)
     if not action: return None
-    if len(words)!=2:
-        return "Selecciona duración con /create 1, 5, 7, 31 o 365." if action=="create" else "Usa "+command+" KEY (sin compartirla en grupos)."
-    arg=words[1]
-    if action=="create" and (not arg.isdigit() or int(arg) not in DAYS): return "Duración no válida."
-    if action!="create" and not re.fullmatch(r"[A-Za-z0-9_-]{4,128}",arg): return "Formato de key no válido."
-    blocked=available(action)
-    if blocked: return "⚠ "+blocked
+    if action=="create":
+        if len(words)<3 or not words[1].isdigit(): return "Usa /create DIAS NOMBRE o /create DIAS DISPOSITIVOS NOMBRE."
+        days=int(words[1]); devices=1; start=2
+        if len(words)>=4 and words[2].isdigit(): devices=int(words[2]); start=3
+        name=" ".join(words[start:])
+        if not 1<=days<=3650 or not 1<=devices<=10 or not 1<=len(name)<=120: return "Días 1–3650, dispositivos 1–10, nombre 1–120 caracteres."
+        arg={"duration_days":days,"max_devices":devices,"label":name}
+        target=name+" · "+str(days)+" días · "+str(devices)+" dispositivo(s)"
+    else:
+        if action=="extend":
+            if len(words)!=3 or not words[1].isdigit() or not 1<=int(words[1])<=3650: return "Usa /extend DIAS KEY_O_ID."
+            arg={"target":words[2],"days":int(words[1])}
+        else:
+            if len(words)!=2: return "Usa "+command+" KEY_O_ID."
+            arg={"target":words[1]}
+        if not re.fullmatch(r"[A-Za-z0-9_-]{4,128}",arg["target"]): return "Formato de key o ID no válido."
+        target="licencia terminada en "+arg["target"][-4:]
+        if action=="extend": target+=" · "+str(arg["days"])+" días adicionales"
+        if action=="info": return perform(uid,update,action,arg)
+    if len(API_TOKEN)<32: return "⚠ Falta RS_BOT_TOKEN en Render."
     code=secrets.token_hex(4)
     pending[uid]=(code,action,arg,time.monotonic()+120)
-    target=arg+" días" if action=="create" else "key terminada en "+arg[-4:]
-    return LABELS[action]+" · "+target+"\nConfirma con el botón en los próximos 2 minutos.\nAlternativa manual: /confirm "+code
+    return LABELS[action]+" · "+target+"\nConfirma en los próximos 2 minutos.\nAlternativa manual: /confirm "+code
 
 def confirmation_markup(code):
     return {"inline_keyboard":[[{"text":"✅ Confirmar","callback_data":"confirm:"+code},{"text":"❌ Cancelar","callback_data":"cancel:"+code}]]}
@@ -222,7 +159,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(status);self.end_headers();self.wfile.write(body)
     def do_GET(self):
         if self.path=="/ready": return self.reply(200 if ready else 503,b"setup-ready" if ready else b"not-configured")
-        self.reply(200,b"RS EXTERNAL IOS setup service")
+        self.reply(200,b"RS EXTERNAL IOS license administration")
     def do_POST(self):
         if not ready or not TOKEN or self.path!="/telegram" or not hmac.compare_digest(self.headers.get("X-Telegram-Bot-Api-Secret-Token",""),SECRET):
             return self.reply(403)
@@ -250,33 +187,30 @@ class Handler(BaseHTTPRequestHandler):
                 shortcuts={v:k for k,v in LABELS.items()}
                 if owner and raw in shortcuts:
                     action=shortcuts[raw]
-                    if action=="create":
-                        message="🔑 Selecciona duración. La creación requiere confirmación."
-                        markup={"keyboard":[[{"text":"/create 1"},{"text":"/create 5"},{"text":"/create 7"}],[{"text":"/create 31"},{"text":"/create 365"}],[{"text":"/admin"}]],"resize_keyboard":True}
-                    else:
-                        message="Envía /"+action+" KEY para "+LABELS[action].split(" ",1)[1]+". Se solicitará confirmación."
-                elif owner and cmd in ("/create","/reset","/ban","/unban","/confirm","/cancel"):
+                    command={"create":"/create 31 Nombre del cliente","extend":"/extend 31 KEY_O_ID","info":"/info KEY_O_ID"}.get(action,"/"+action+" KEY_O_ID")
+                    message="Envía "+command+". Las modificaciones requieren confirmación."
+                elif owner and cmd in ("/create","/reset","/ban","/unban","/extend","/info","/confirm","/cancel"):
                     message=owner_action(uid,update,m.get("text","").split())
                     entry=pending.get(uid)
-                    if entry and time.monotonic()<=entry[3] and (cmd in ("/create","/reset","/ban","/unban","/confirm")) and ("/confirm "+entry[0]) in message:
-                        markup=confirmation_markup(entry[0])
-                elif cmd=="/operations" and owner: message=pending_operations(uid)
+                    if entry and ("/confirm "+entry[0]) in message: markup=confirmation_markup(entry[0])
+                elif owner and cmd in ("/keys","/operations"):
+                    words=raw.split(maxsplit=2)
+                    offset=int(words[1]) if len(words)>1 and words[1].isdigit() else 0
+                    search=words[2] if offset or (len(words)>1 and words[1]=="0") else raw.partition(" ")[2]
+                    if len(words)<3 and len(words)>1 and words[1].isdigit(): search=""
+                    message=list_keys(search,offset)
                 elif cmd=="/id": message="Tu ID de Telegram: "+str(uid)
-                elif cmd=="/admin":
+                elif cmd in ("/admin","/start","/menu","/help","/status"):
                     if not owner: message="🔒 Acceso restringido al propietario."
                     else:
-                        message="👑 RS EXTERNAL IOS | OWNER\n━━━━━━━━━━━━━━\nAcceso de propietario autorizado.\nTelegram: conectado.\nZentryAuth: "+("credenciales presentes (sin verificar)" if os.getenv("ZENTRY_SELLER_KEY") and os.getenv("ZENTRY_SELLER_SECRET") else "pendiente")+"\nBase de datos: "+("configurada (sin verificar)" if os.getenv("DATABASE_URL") else "pendiente")+"\nVentas: desactivadas.\nOperaciones de propietario: "+("habilitadas para verificar" if os.getenv("OWNER_LICENSE_ACTIONS")=="enabled" else "pendientes de configuración")+"\nUsa los botones para crear, resetear, bloquear o desbloquear.\n/status — Estado del servicio."
-                elif cmd=="/status":
-                    message="◈ Estado del sistema\nTelegram: conectado.\nCompras de socios: desactivadas."
-                    if owner:
-                        missing=[k for k in ("ZENTRY_SELLER_KEY","ZENTRY_SELLER_SECRET","DATABASE_URL") if not os.getenv(k)]
-                        message+="\nConfiguración: "+(", ".join(missing) if missing else "credenciales presentes (sin verificar)")
-                        message+="\nPostgreSQL: "+database_probe()
-                        message+="\nCrear / Reset: "+(available("create") or "listo para solicitar confirmación; API sin probar")
-                        message+="\nBloqueo / Desbloqueo: rutas pendientes de verificar."
-                elif cmd in ("/start","/menu","/help"):
-                    message="◈ RS EXTERNAL IOS\nLICENSE SYSTEM · RS SYSTEMS\n━━━━━━━━━━━━━━\n"+("👑 Bienvenido, propietario.\n/admin — Panel de configuración.\n" if owner else "Bienvenido.\n")+"Servicio en configuración.\nLas compras y la generación de keys todavía están desactivadas."
-                else: message="Sistema en configuración. Usa /start."
+                        markup={"keyboard":[[{"text":"🔑 Crear key"},{"text":"🔄 Reset HWID"}],[{"text":"🔒 Bloquear key"},{"text":"🔓 Desbloquear key"}],[{"text":"📅 Renovar key"},{"text":"🔎 Consultar key"}],[{"text":"/keys"},{"text":"/status"}]],"resize_keyboard":True}
+                        message="◈ RS EXTERNAL IOS | OWNER\n━━━━━━━━━━━━━━\nAPI RS Premium independiente\n/create DIAS NOMBRE\n/create DIAS DISPOSITIVOS NOMBRE\n/keys [nombre]\n/info KEY_O_ID\n/reset KEY_O_ID\n/ban KEY_O_ID\n/unban KEY_O_ID\n/extend DIAS KEY_O_ID"
+                        if cmd=="/status":
+                            try:
+                                api("/list",{"offset":0,"search":""})
+                                message+="\n✅ API autenticada y base de datos accesible."
+                            except RuntimeError as e: message+="\n⚠ "+str(e)
+                else: message="Usa /start."
                 tg("sendMessage",chat_id=uid,text=message,reply_markup=markup,protect_content=True)
                 if len(seen)>=4096: seen.clear()
                 seen.add(update)
@@ -288,5 +222,4 @@ class Handler(BaseHTTPRequestHandler):
 if __name__=="__main__":
     server=ThreadingHTTPServer(("0.0.0.0",int(os.getenv("PORT","10000"))),Handler)
     threading.Thread(target=register,daemon=True).start()
-    threading.Thread(target=prepare_database,daemon=True).start()
     server.serve_forever()
