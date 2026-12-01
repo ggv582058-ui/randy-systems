@@ -63,6 +63,9 @@ app.post('/api/pair', async (req, res) => {
   if (!setupAuthorized(req)) return res.status(401).json({ error: 'Acceso no autorizado.' })
   if (runtime.connection === 'open' || currentSock?.user?.id) return res.status(409).json({ error: 'El bot ya está vinculado. Cierra la sesión actual antes de vincular otro número.' })
   if (runtime.lastDisconnectCode === 440) return res.status(409).json({ error: 'La sesión está recuperándose de un conflicto. No vuelvas a vincularla todavía.' })
+  // Preserve registered credentials even if the socket is temporarily offline.
+  const { state: existingState } = await useMultiFileAuthState(config.sessionDir)
+  if (existingState.creds.registered) return res.status(409).json({ error: 'Existe una sesión registrada. No se borrará automáticamente; requiere recuperación.' })
   const phone = String(req.body?.phone || '').replace(/\D/g, '')
   if (phone.length < 8 || phone.length > 15) return res.status(400).json({ error: 'Escribe el número completo con código de país.' })
   const elapsed = runtime.pairingRequestedAt ? Date.now() - new Date(runtime.pairingRequestedAt).getTime() : Infinity
@@ -73,8 +76,7 @@ app.post('/api/pair', async (req, res) => {
     if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null }
     const oldSock = currentSock
     currentSock = null
-    if (oldSock?.end) await oldSock.end(new Error('Restarting with clean session for phone pairing')).catch(() => {})
-    await clearUnlinkedSession()
+    if (oldSock?.end) await Promise.resolve(oldSock.end(new Error('Restarting socket for phone pairing'))).catch(() => {})
     runtime.connection = 'pairing_starting'; runtime.qrPending = false; runtime.lastDisconnectCode = null
     const pairingSock = await startBot()
     if (!pairingSock?.requestPairingCode) throw new Error('Pairing API unavailable')
@@ -84,8 +86,10 @@ app.post('/api/pair', async (req, res) => {
     console.log(`🔐 Fresh pairing code requested for +${phone.slice(0, 3)}******${phone.slice(-2)}`)
     return res.json({ ok: true, phone, code })
   } catch (error) {
-    console.error('Pairing code error:', error)
-    return res.status(500).json({ error: 'WhatsApp no pudo generar una sesión válida. Intenta nuevamente en unos segundos.' })
+    const code = error?.output?.statusCode || error?.data?.reason
+    console.error('Pairing code error:', code || 'unknown', error?.message)
+    if (Number(code) === 405) return res.status(503).json({ error: 'WhatsApp rechazó la conexión (405). No se generó ningún código. Evita repetir la vinculación mientras persista el rechazo.' })
+    return res.status(500).json({ error: 'WhatsApp no pudo generar una sesión válida. Revisa el estado de conexión antes de reintentar.' })
   } finally { pairingRestartInProgress = false; pairingBusy = false }
 })
 const healthServer = app.listen(config.port, config.host, () => { console.log(`🩺 Health server: http://${config.host}:${config.port}/health`); console.log(`💾 Session directory: ${config.sessionDir}`) })
