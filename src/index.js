@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url'
 import fs from 'node:fs/promises'
 import pino from 'pino'
 import qrcode from 'qrcode-terminal'
-import makeWASocket, { Browsers, DisconnectReason, fetchLatestBaileysVersion, useMultiFileAuthState } from '@whiskeysockets/baileys'
+import makeWASocket, { Browsers, DisconnectReason, fetchLatestBaileysVersion, fetchLatestWaWebVersion, useMultiFileAuthState } from '@whiskeysockets/baileys'
 import { Boom } from '@hapi/boom'
 import { config } from './config.js'
 import { getText, parseCommand } from './lib/utils.js'
@@ -124,7 +124,10 @@ async function handleIncomingMessage(sock, msg) {
 async function startBot() {
   runtime.connection = pairingRestartInProgress ? 'pairing_starting' : (runtime.reconnectAttempts > 0 ? 'reconnecting' : 'starting')
   const { state, saveCreds } = await useMultiFileAuthState(config.sessionDir)
-  const { version } = await fetchLatestBaileysVersion().catch(() => ({ version: undefined }))
+  const webVersion = await fetchLatestWaWebVersion({ signal: AbortSignal.timeout(10000) }).catch(() => null)
+  const resolvedVersion = webVersion?.isLatest ? webVersion : await fetchLatestBaileysVersion({ signal: AbortSignal.timeout(10000) }).catch(() => null)
+  const version = resolvedVersion?.version
+  console.log(`WhatsApp Web version: ${version?.join('.') || 'bundled default'} (${webVersion?.isLatest ? 'web' : 'library fallback'})`)
   const sock = makeWASocket({ auth: state, version, logger, markOnlineOnConnect: true, syncFullHistory: false, generateHighQualityLinkPreview: false, browser: Browsers.ubuntu('Chrome') })
   currentSock = sock
   sock.ev.on('creds.update', async () => { await saveCreds(); if (sock === currentSock && state.creds.registered && sessionStore.enabled) await sessionStore.backup().catch(() => {}) })
