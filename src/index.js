@@ -42,7 +42,7 @@ await assertSessionDirWritable()
 const sessionStore = await createSessionStore({ redisUrl: config.redisUrl, key: config.sessionBackupKey, sessionDir: config.sessionDir, encryptionKey: config.sessionEncryptionKey, logger: console })
 await sessionStore.restore().catch(error => console.error('Session restore failed:', error))
 if (sessionStore.enabled) {
-  sessionBackupTimer = setInterval(() => { if (runtime.lastDisconnectCode === 440 || shuttingDown) return; sessionStore.backup().catch(error => console.error('Session backup failed:', error)) }, config.sessionBackupIntervalMs)
+  sessionBackupTimer = setInterval(() => { if (runtime.connection !== 'open' || runtime.lastDisconnectCode === 440 || shuttingDown) return; sessionStore.backup().catch(error => console.error('Session backup failed:', error)) }, config.sessionBackupIntervalMs)
   sessionBackupTimer.unref?.()
   console.log('💾 Persistent session backup: enabled')
 }
@@ -127,7 +127,7 @@ async function startBot() {
   const { version } = await fetchLatestBaileysVersion().catch(() => ({ version: undefined }))
   const sock = makeWASocket({ auth: state, version, logger, markOnlineOnConnect: true, syncFullHistory: false, generateHighQualityLinkPreview: false, browser: Browsers.ubuntu('Chrome') })
   currentSock = sock
-  sock.ev.on('creds.update', async () => { await saveCreds(); if (sessionStore.enabled) await sessionStore.backup().catch(() => {}) })
+  sock.ev.on('creds.update', async () => { await saveCreds(); if (sock === currentSock && state.creds.registered && sessionStore.enabled) await sessionStore.backup().catch(() => {}) })
   sock.ev.on('connection.update', update => {
     const { connection, lastDisconnect, qr } = update
     if (sock !== currentSock) return
@@ -147,7 +147,7 @@ async function startBot() {
         return
       }
       if (loggedOut) { runtime.connection = 'logged_out'; console.log('❌ WhatsApp cerró la sesión. Vuelve a vincular el dispositivo.'); return }
-      scheduleReconnect(`disconnect code ${statusCode || 'unknown'}`)
+      scheduleReconnect(`disconnect code ${statusCode || 'unknown'}`, statusCode === 405 ? Math.min(120000, Math.max(15000, config.reconnectDelayMs) * 2 ** Math.min(runtime.reconnectAttempts, 3)) : config.reconnectDelayMs)
     }
   })
   sock.ev.on('messages.upsert', ({ messages, type }) => {
@@ -162,12 +162,13 @@ async function startBot() {
 
 async function shutdown(signal) {
   if (shuttingDown) return
+  const wasConnected = runtime.connection === 'open'
   shuttingDown = true; runtime.connection = 'stopping'; console.log(`\n🛑 ${signal} recibido. Cerrando ${config.botName}...`)
   if (reconnectTimer) clearTimeout(reconnectTimer)
   if (sessionBackupTimer) clearInterval(sessionBackupTimer)
   setTimeout(() => process.exit(0), 5000).unref()
   try { await currentSock?.end?.(new Error(`Process shutdown: ${signal}`)) } catch {}
-  if (runtime.lastDisconnectCode !== 440) await sessionStore.backup().catch(() => {})
+  if (wasConnected && runtime.lastDisconnectCode !== 440) await sessionStore.backup().catch(() => {})
   await sessionStore.close().catch(() => {})
   healthServer.close(() => { runtime.connection = 'stopped'; process.exit(0) })
   setTimeout(() => process.exit(0), 5000).unref()
