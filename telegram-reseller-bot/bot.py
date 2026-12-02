@@ -860,7 +860,7 @@ def product_buttons(prefix: str, active_only: bool = True, user_id: int | None =
     for p in products:
         price = p["effective_price_cents"] if user_id else p["price_cents"]
         rows.append([InlineKeyboardButton(
-            f"{p['name']} · {money(price)} · Stock {p['stock']}",
+            f"{p['name']} · {p['duration_days']}d · {money(price)} · Stock {p['stock']}",
             callback_data=f"{prefix}:{p['id']}",
             icon_custom_emoji_id=p["custom_emoji_id"] if prefix == "buy" and custom_icons and p["custom_emoji_id"] else None,
         )])
@@ -3252,13 +3252,7 @@ async def callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                  ("ESTADO", "DISPONIBLE" if p["stock"] > 0 else "AGOTADO")],
                 cover or randy_cover())
             cover_name = "rs-license-offer.jpg"
-            # The graphic already contains price, stock, duration and status.
-            # Keep the product description and a short native confirmation.
-            caption = (
-                f"<b>{product_name_html(p)}</b>\n\n"
-                f"{html.escape(p['description']) if p['description'] else 'Entrega automática inmediata'}\n\n"
-                "¿Confirmar compra?"
-            )
+            # Preserve native price, duration and stock text for accessibility.
         except Exception as exc:
             log.warning("Premium offer fallback: %s", type(exc).__name__)
         if cover:
