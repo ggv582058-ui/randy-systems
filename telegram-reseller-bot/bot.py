@@ -1655,7 +1655,12 @@ def rs_mini2_keyboard(user, markup):
 
 def rs_price_in(con, uid, days):
     row=con.execute("SELECT value FROM private_settings WHERE key=?",("rs_premium_product:"+str(days),)).fetchone()
-    if not row or not str(row["value"]).isdigit(): return None
+    if not row:
+        rate=con.execute("SELECT value FROM private_settings WHERE key='rs_premium_daily_rate'").fetchone()
+        if rate and str(rate["value"]).isdigit() and 0<int(rate["value"])<=100000 and 1<=days<=3650:
+            return {"id":0,"name":"RS Premium · tarifa diaria","price":int(rate["value"])*days}
+        return None
+    if not str(row["value"]).isdigit() or int(row["value"])<=0: return None
     return con.execute("""SELECT p.id,p.name,COALESCE(r.price_cents,p.price_cents) AS price
         FROM products p LEFT JOIN reseller_prices r ON r.product_id=p.id AND r.user_id=?
         LEFT JOIN reseller_product_access a ON a.product_id=p.id AND a.user_id=?
@@ -1715,17 +1720,33 @@ async def rs_paid_delivery(message,row):
         log.warning("RS Premium paid order %s requires recovery",row["ref"])
         await message.reply_text("⚠️ Compra registrada, entrega pendiente. Recupera tu pedido desde Mis compras; no vuelvas a comprar la misma licencia.",reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("📦 Recuperar pedido",callback_data="rsp:recover:"+row["ref"])]]),protect_content=True)
 
+async def rs_pricing_menu(update,context,page=0):
+    if not rs_premium_is_owner(update,context):
+        await update.effective_message.reply_text("🔒 Solo el propietario.")
+        return
+    products=db.products()
+    page=max(0,min(page,max(0,(len(products)-1)//8)))
+    rate=db.private_setting("rs_premium_daily_rate")
+    rate_label=money(int(rate)) if rate.isdigit() and int(rate)>0 else "Sin configurar"
+    rows=[]
+    for p in products[page*8:(page+1)*8]:
+        linked=db.private_setting("rs_premium_product:"+str(p["duration_days"]))==str(p["id"])
+        rows.append([InlineKeyboardButton(("✓ " if linked else "")+str(p["duration_days"])+"d · "+money(p["price_cents"])+" · "+str(p["name"])[:28],callback_data="rsp:link:"+str(p["id"]))])
+    nav=[]
+    if page>0: nav.append(InlineKeyboardButton("‹ Anterior",callback_data="rsp:prices:"+str(page-1)))
+    if (page+1)*8<len(products): nav.append(InlineKeyboardButton("Siguiente ›",callback_data="rsp:prices:"+str(page+1)))
+    if nav: rows.append(nav)
+    rows.append([InlineKeyboardButton("💵 Configurar precio por día",callback_data="rsp:rate")])
+    rows.append([InlineKeyboardButton("↩ Volver",callback_data="rsp:panel")])
+    await update.effective_message.reply_text("💎 <b>RS PREMIUM | TARIFAS</b>\n━━━━━━━━━━━━━━━━━━\nTarifa diaria general: <b>"+rate_label+"</b>\n\nVincula los productos del catálogo para respetar el precio especial de cada socio. La tarifa diaria se usa únicamente para duraciones sin producto vinculado. El importe es por licencia, sin multiplicarlo por dispositivos.\n\nSelecciona un producto para revisar su vinculación.",parse_mode=ParseMode.HTML,reply_markup=InlineKeyboardMarkup(rows))
+
 async def rs_price_config(update,context):
     if not rs_premium_is_owner(update,context):
         await update.effective_message.reply_text("🔒 Solo el propietario.")
         return
     args=context.args or []
     if not args:
-        rows=db.products()
-        lines=["💎 Tarifas Premium · productos activos","Usa /rspprice DIAS ID_PRODUCTO para asociar un precio existente."]
-        for p in rows[:35]:
-            lines.append(str(p["id"])+" · "+str(p["duration_days"])+"d · "+money(p["price_cents"])+" · "+str(p["name"])[:70])
-        await update.effective_message.reply_text("\n".join(lines)[:3900])
+        await rs_pricing_menu(update,context)
         return
     try:
         days,product_id=map(int,args)
@@ -1842,14 +1863,19 @@ async def rs_premium_call(message, action, payload):
 
 def rs_duration_keyboard(page=0,uid=None):
     prices={}
+    rate=0
+    mapped=set()
     if uid is not None:
         with db.connect() as con:
+            daily=con.execute("SELECT value FROM private_settings WHERE key='rs_premium_daily_rate'").fetchone()
+            if daily and str(daily["value"]).isdigit(): rate=int(daily["value"])
+            mapped={int(r["key"].split(":")[-1]) for r in con.execute("SELECT key FROM private_settings WHERE key LIKE 'rs_premium_product:%'") if r["key"].split(":")[-1].isdigit()}
             for row in con.execute("""SELECT p.duration_days,COALESCE(r.price_cents,p.price_cents) AS price FROM products p JOIN private_settings s ON s.key=\'rs_premium_product:\'||p.duration_days AND s.value=CAST(p.id AS TEXT) LEFT JOIN reseller_prices r ON r.product_id=p.id AND r.user_id=? LEFT JOIN reseller_product_access a ON a.product_id=p.id AND a.user_id=? WHERE p.active=1 AND COALESCE(a.allowed,1)=1""",(uid,uid)):
                 prices[row["duration_days"]]=row
     def label(d):
         if uid is None: return str(d)+"d"
         price=prices.get(d)
-        return str(d)+"d · "+(money(price["price"]) if price else "—")
+        return str(d)+"d · "+(money(price["price"]) if price else money(rate*d) if rate>0 and d not in mapped else "Sin tarifa")
     presets=[1,3,5,7,10,15,20,25,30,31,45,60,90,120,180,365,730,1095]
     if page==0:
         rows=[[InlineKeyboardButton(label(d),callback_data="rsp:day:"+str(d)) for d in presets[i:i+3]] for i in range(0,len(presets),3)]
@@ -1906,12 +1932,52 @@ async def rs_premium_callback(update,context):
         await q.answer("Acceso restringido",show_alert=True)
         return
     action=q.data.split(":",1)[1]
-    if action=="pricing":
+    if action=="panel":
+        await q.answer()
+        await rs_premium_menu(update,context)
+        return
+    if action=="pricing" or action.startswith(("prices:","link:","linkok:","rateok:")) or action=="rate":
         if not rs_premium_is_owner(update,context):
             await q.answer("Solo propietario",show_alert=True)
             return
         await q.answer()
-        await q.message.reply_text("⚙️ Escribe /rspprice para ver los productos. Después usa /rspprice DIAS ID_PRODUCTO para asociar la tarifa.")
+        if action=="pricing" or action.startswith("prices:"):
+            context.user_data.pop("rs_premium",None)
+            page=int(action.split(":")[1]) if action.startswith("prices:") else 0
+            await rs_pricing_menu(update,context,page)
+        elif action=="rate":
+            context.user_data["rs_premium"]={"action":"pricing_rate","expires":time.monotonic()+300}
+            await q.message.reply_text("Escribe el precio en USD por cada día, por ejemplo 0.50. Escribe 0 para desactivar la tarifa diaria. No se aplicará hasta que confirmes.",reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("Cancelar",callback_data="rsp:cancel")]]))
+        elif action.startswith("rateok:"):
+            state=context.user_data.get("rs_premium",{})
+            if state.get("action")!="pricing_rate" or state.get("nonce")!=action.split(":")[1] or time.monotonic()>state.get("expires",0):
+                await q.message.reply_text("Confirmación vencida.")
+                return
+            context.user_data.pop("rs_premium",None)
+            db.set_private_setting("rs_premium_daily_rate",str(state["cents"]))
+            await q.message.reply_text("✅ Tarifa diaria: "+(money(state["cents"]) if state["cents"] else "Desactivada"))
+            await rs_pricing_menu(update,context)
+        elif action.startswith("link:"):
+            p=db.product(int(action.split(":")[1]))
+            if not p or not p["active"]:
+                await q.message.reply_text("Producto no disponible.")
+                return
+            nonce=secrets.token_hex(8)
+            context.user_data["rs_premium"]={"action":"pricing_link","nonce":nonce,"product_id":p["id"],"days":p["duration_days"],"expires":time.monotonic()+120}
+            await q.message.reply_text("Vincular "+str(p["duration_days"])+" días a "+str(p["name"])+" · "+money(p["price_cents"])+"? Se aplicarán los precios especiales por socio.",reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("Confirmar",callback_data="rsp:linkok:"+nonce),InlineKeyboardButton("Cancelar",callback_data="rsp:cancel")]]))
+        elif action.startswith("linkok:"):
+            state=context.user_data.get("rs_premium",{})
+            if state.get("action")!="pricing_link" or state.get("nonce")!=action.split(":")[1] or time.monotonic()>state.get("expires",0):
+                await q.message.reply_text("Confirmación vencida.")
+                return
+            context.user_data.pop("rs_premium",None)
+            p=db.product(state["product_id"])
+            if not p or not p["active"] or p["duration_days"]!=state["days"]:
+                await q.message.reply_text("El producto cambió. Selecciónalo de nuevo.")
+                return
+            db.set_private_setting("rs_premium_product:"+str(state["days"]),str(p["id"]))
+            await q.message.reply_text("✅ Tarifa vinculada.")
+            await rs_pricing_menu(update,context)
         return
     if action=="orders" or action.startswith("recover:"):
         if rs_premium_global(update,context):
@@ -2027,6 +2093,22 @@ async def rs_premium_input(update,context,text):
         await update.effective_message.reply_text("Confirma o cancela usando el botón anterior.")
         return True
     action=state["action"]
+    if action=="pricing_rate":
+        if not rs_premium_is_owner(update,context):
+            context.user_data.pop("rs_premium",None)
+            return True
+        try:
+            amount=Decimal(text.strip().replace("$",""))
+            cents=amount*100
+            if not amount.is_finite() or cents!=cents.to_integral_value() or not 0<=cents<=100000: raise ValueError()
+            cents=int(cents)
+        except (InvalidOperation,ValueError,OverflowError):
+            await update.effective_message.reply_text("Importe inválido. Escribe un precio con hasta dos decimales.")
+            return True
+        nonce=secrets.token_hex(8)
+        state.update(nonce=nonce,cents=cents,expires=time.monotonic()+120)
+        await update.effective_message.reply_text("Confirmar tarifa diaria de "+money(cents)+"? Se aplicará a todos los clientes y duraciones sin producto vinculado. Ejemplo: 31 días = "+money(cents*31)+". Con 0 se desactiva.",reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("Confirmar tarifa",callback_data="rsp:rateok:"+nonce),InlineKeyboardButton("Cancelar",callback_data="rsp:cancel")]]))
+        return True
     try:
         if action=="create":
             step=state.get("step")
