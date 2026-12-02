@@ -1619,7 +1619,7 @@ def rs_mini2(user):
     return bool(rs_mini2_owner_test(user) or (user and user["role"]=="reseller" and db.private_setting("rs_mini2:"+str(user["telegram_id"]))=="1"))
 
 def rs_premium_global(update,context):
-    return rs_premium_is_owner(update,context) and not context.user_data.get("rs_mini2_preview")
+    return rs_premium_is_owner(update,context) and not rs_mini2_owner_test(db.user(update.effective_user.id))
 
 async def rs_mini2_test(update,context,enabled=True):
     user=current_user(update)
@@ -1630,8 +1630,6 @@ async def rs_mini2_test(update,context,enabled=True):
     context.user_data.pop("rs_premium",None)
     context.user_data.pop("flow",None)
     context.user_data.pop("rs_mini2_preview",None)
-    if enabled and panel(context)=="admin":
-        context.user_data["rs_mini2_preview"]=True
     if enabled:
         await update.effective_message.reply_text("🧪 Modo Mini Admin 2 activado. Tu rango Owner no cambia. También puedes abrir el bot de clientes y usar /start. Solo administra tus propias licencias de prueba.")
         await rs_premium_menu(update,context)
@@ -1819,7 +1817,7 @@ async def rs_price_config(update,context):
     await update.effective_message.reply_text("✅ Tarifa vinculada: "+str(days)+" días · "+str(p["name"])+" · "+money(p["price_cents"])+". Se respetan precios especiales por socio.")
 
 async def rs_premium_scoped_call(update,context,action,payload):
-    if not rs_premium_allowed(update,context) or (context.user_data.get("rs_mini2_preview") and not rs_mini2_owner_test(db.user(update.effective_user.id))):
+    if not rs_premium_allowed(update,context):
         await update.effective_message.reply_text("🔒 Acceso revocado. Vuelve al menú.")
         return
     owner=rs_premium_global(update,context)
@@ -1890,7 +1888,7 @@ async def rs_premium_menu(update, context):
     context.user_data.pop("records_searching",None)
     owner=rs_premium_global(update,context)
     testing=rs_mini2_owner_test(db.user(update.effective_user.id))
-    rank="OWNER · CONTROL GLOBAL" if owner else ("MINI ADMIN 2 · MODO PRUEBA" if testing else "MINI ADMIN 2 · LICENCIAS PROPIAS")
+    rank="OWNER · EMISIÓN GRATUITA" if owner else ("MINI ADMIN 2 · MODO PRUEBA" if testing else "MINI ADMIN 2 · LICENCIAS PROPIAS")
     rows=[
         [InlineKeyboardButton("🔑 Crear keys",callback_data="rsp:create",style="primary")],
         [InlineKeyboardButton("🔎 Consultar keys",callback_data="rsp:list",style="primary"),InlineKeyboardButton("🔄 Reset HWID",callback_data="rsp:reset",style="primary")],
@@ -1901,6 +1899,8 @@ async def rs_premium_menu(update, context):
     else:
         rows.append([InlineKeyboardButton("💎 Tarifas por revendedor",callback_data="rsp:pricing",style="primary")])
         rows.append([InlineKeyboardButton("🧪 Probar Mini Admin 2",callback_data="rsp:teston")])
+    if testing and rs_premium_is_owner(update,context):
+        rows.append([InlineKeyboardButton("💎 Mis tarifas de prueba",callback_data="rsp:clientprice:"+str(update.effective_user.id),style="primary")])
     if testing: rows.append([InlineKeyboardButton("↩ Finalizar prueba",callback_data="rsp:testoff")])
     rows.append([InlineKeyboardButton("↩️ Volver",callback_data="rsp:home")])
     await update.effective_message.reply_text(
@@ -1928,7 +1928,7 @@ async def rs_premium_call(message, action, payload):
             if not isinstance(result.get("key"),str) or not result.get("id"):
                 raise RSPremiumError("Creación no confirmada. Comprueba el panel.")
             expiry=datetime.fromtimestamp(int(result["expires_at"]),timezone.utc).strftime("%d/%m/%Y %H:%M UTC")
-            await message.reply_text("✅ RS PREMIUM · LICENCIA CREADA\n━━━━━━━━━━━━━━━━━━\nNombre: "+payload["label"]+"\nKey: "+result["key"]+"\nDías: "+str(payload["duration_days"])+"\nDispositivos: "+str(payload["max_devices"])+"\nVence: "+expiry+"\nID: "+result["id"]+"\nGuarda la key; solo se muestra al crearla.",protect_content=True,reply_markup=rs_copy_markup(result["key"]))
+            await message.reply_text("✅ RS PREMIUM · LICENCIA OWNER SIN CARGO\n━━━━━━━━━━━━━━━━━━\nNombre: "+payload["label"]+"\nKey: "+result["key"]+"\nDías: "+str(payload["duration_days"])+"\nDispositivos: "+str(payload["max_devices"])+"\nVence: "+expiry+"\nID: "+result["id"]+"\nGuarda la key; solo se muestra al crearla.",protect_content=True,reply_markup=rs_copy_markup(result["key"]))
             return True
         else:
             result=await asyncio.to_thread(rs_premium_request,"/manage",{"action":action,**payload})
@@ -2302,6 +2302,8 @@ async def rs_premium_input(update,context,text):
                 payload.update(product_id=price["id"],quoted_price=price["price"],request_id=secrets.token_hex(16))
             expiry=(datetime.now(timezone.utc)+timedelta(days=days)).strftime("%d/%m/%Y %H:%M UTC")
             target="Nombre: "+label+"\nCantidad: "+str(qty)+" keys\nVigencia por key: "+str(days)+" días\nDispositivos por key: 1\nInicio: al confirmar la emisión\nVencimiento estimado: "+expiry
+            if "quoted_price" not in payload:
+                target+="\nModo Owner: emisión gratuita, sin cargo al saldo. Para probar compras usa /miniadmin2test."
             if "quoted_price" in payload:
                 balance=db.user(update.effective_user.id)["balance_cents"]
                 total=payload["quoted_price"]*qty
@@ -2335,7 +2337,7 @@ async def rs_premium_input(update,context,text):
         return True
     nonce=secrets.token_hex(8)
     context.user_data["rs_premium"]={"action":action,"payload":payload,"nonce":nonce,"expires":time.monotonic()+120}
-    await update.effective_message.reply_text("Confirmar: "+RS_PREMIUM_ACTIONS[action]+"\n"+target,reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("✅ Confirmar compra" if "quoted_price" in payload else "✅ Confirmar",callback_data="rsp:ok:"+nonce,style="success"),InlineKeyboardButton("Cancelar",callback_data="rsp:cancel",style="danger")]]),protect_content=True)
+    await update.effective_message.reply_text("Confirmar: "+RS_PREMIUM_ACTIONS[action]+"\n"+target,reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("✅ Confirmar compra" if "quoted_price" in payload else ("Confirmar sin cargo (Owner)" if action=="create" else "✅ Confirmar"),callback_data="rsp:ok:"+nonce,style="success"),InlineKeyboardButton("Cancelar",callback_data="rsp:cancel",style="danger")]]),protect_content=True)
     return True
 
 
