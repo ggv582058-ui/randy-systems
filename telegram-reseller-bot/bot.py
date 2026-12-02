@@ -800,7 +800,9 @@ async def send_home(update: Update, context: ContextTypes.DEFAULT_TYPE, note: st
                         + (f"👤 Verified: <b>{rank}</b>\n💰 Available balance: <b>{money(user['balance_cents'])}</b>\nChoose an option."
                            if language == "en" else
                            f"👤 Rango: <b>{rank}</b>\n💰 Saldo disponible: <b>{money(user['balance_cents'])}</b>\nSelecciona una opción."))
-        await chat.send_message(text, reply_markup=user_menu(language, access_scope(user)), parse_mode=ParseMode.HTML)
+        if rs_mini2(user) and not note:
+            text=text.replace(rank,"Mini Admin 2",1)
+        await chat.send_message(text, reply_markup=rs_mini2_keyboard(user,user_menu(language, access_scope(user))), parse_mode=ParseMode.HTML)
     else:
         if language == "en":
             label = "Your request is waiting for review." if user["requested_access"] else "Request access to become a reseller."
@@ -944,13 +946,14 @@ async def show_partner_manager(message, target: int) -> None:
         [InlineKeyboardButton("🧭 Tipo de catálogo", callback_data=f"partner:scope:{target}")],
         [InlineKeyboardButton("💎 Hacer VIP", callback_data=f"partner:tier-vip:{target}"),
          InlineKeyboardButton("👤 Hacer Regular", callback_data=f"partner:tier-regular:{target}")],
+        [InlineKeyboardButton("💎 "+("Revocar Mini Admin 2" if rs_mini2(partner) else "Activar Mini Admin 2"), callback_data=f"rsp:grant:{target}")],
         [InlineKeyboardButton("⚠️ Enviar advertencia", callback_data=f"partner:warn:{target}")],
         [InlineKeyboardButton("🚫 Revocar acceso", callback_data=f"user:revoke:{target}")],
     ])
     await message.reply_text(
         f"⚙️ <b>Administrar socio</b>\nNombre: {html.escape(tag)}\n"
         f"Usuario de acceso: <code>{html.escape(login)}</code>\nID: <code>{target}</code>\n"
-        f"Rango: <b>{'VIP' if partner['tier'] == 'vip' else 'Regular'}</b>\n"
+        f"Rango: <b>{'Mini Admin 2' if rs_mini2(partner) else ('VIP' if partner['tier'] == 'vip' else 'Regular')}</b>\n"
         f"Catálogo: <b>{ {'all': 'Todo', 'certificates': 'Solo certificados', 'products': 'Solo productos'}.get(access_scope(partner), 'Todo') }</b>\n"
         f"Saldo: <b>{money(partner['balance_cents'])}</b>",
         reply_markup=keys,
@@ -991,7 +994,7 @@ async def show_account(update: Update) -> None:
     u = current_user(update)
     language = language_of(u)
     tag = f"@{u['username']}" if u["username"] else "Sin username"
-    rank = "Admin" if u["role"] == "admin" else ("VIP" if is_vip_row(u) else "Regular")
+    rank = "Admin" if u["role"] == "admin" else ("Mini Admin 2" if rs_mini2(u) else ("VIP" if is_vip_row(u) else "Regular"))
     scope = {"all": "Todo", "certificates": "Certificados", "products": "Productos"}[access_scope(u)]
     body = (f"{message_icon('account_title', '👤')} <b>𝙍𝘼𝙉𝘿𝙔 𝙈𝙊𝘿 // {'𝘼𝘾𝘾𝙊𝙐𝙉𝙏' if language == 'en' else '𝙈𝙄 𝘾𝙐𝙀𝙉𝙏𝘼'}</b>\n"
             f"ID: <code>{u['telegram_id']}</code>\n"
@@ -1603,9 +1606,43 @@ def rs_premium_request(path, payload):
     except (OSError,ValueError):
         raise RSPremiumError("API no disponible o resultado incierto. Comprueba el panel antes de repetir.") from None
 
-def rs_premium_allowed(update,context):
+def rs_premium_is_owner(update,context):
     return (panel(context)=="admin" and update.effective_chat.type=="private"
             and update.effective_user.id in settings.admin_ids and is_admin(update.effective_user.id))
+
+def rs_mini2(user):
+    return bool(user and user["role"]=="reseller" and db.private_setting("rs_mini2:"+str(user["telegram_id"]))=="1")
+
+def rs_premium_allowed(update,context):
+    return bool(update.effective_chat and update.effective_user and update.effective_chat.type=="private" and
+                (rs_premium_is_owner(update,context) or (panel(context)!="admin" and rs_mini2(db.user(update.effective_user.id)))))
+
+def rs_mini2_keyboard(user, markup):
+    if not rs_mini2(user): return markup
+    rows=[list(row) for row in markup.keyboard]
+    rows.append([KeyboardButton("💎 RS Premium API" if language_of(user)=="en" else "💎 API RS Premium")])
+    return ReplyKeyboardMarkup(rows,resize_keyboard=True)
+
+async def rs_premium_scoped_call(update,context,action,payload):
+    if not rs_premium_allowed(update,context):
+        await update.effective_message.reply_text("🔒 Acceso revocado.")
+        return
+    owner=rs_premium_is_owner(update,context)
+    if not owner:
+        scope=str(update.effective_user.id)
+        try:
+            probe=await asyncio.to_thread(rs_premium_request,"/list",{"delegated_owner":scope,"search":"","offset":0})
+            if probe.get("scope_version")!=1 or probe.get("delegated_owner")!=scope:
+                raise RSPremiumError("El aislamiento de licencias aún no está disponible.")
+        except Exception:
+            await update.effective_message.reply_text("⚠️ Acceso temporalmente no disponible. No se ejecutó la operación.")
+            return
+        if not rs_premium_allowed(update,context):
+            await update.effective_message.reply_text("🔒 Acceso revocado.")
+            return
+        payload={**payload,"delegated_owner":scope}
+    await rs_premium_scoped_call(update,context,action,payload)
+
 
 def rs_premium_summary(row):
     expiration=datetime.fromtimestamp(int(row["expires_at"]),timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
@@ -1619,14 +1656,20 @@ async def rs_premium_menu(update, context):
     context.user_data.pop("rs_premium",None)
     context.user_data.pop("flow",None)
     context.user_data.pop("records_searching",None)
-    await update.effective_message.reply_text("💎 RS EXTERNAL IOS | PREMIUM\n━━━━━━━━━━━━━━━━━━\nLicencias independientes de ZentryAuth.\nControl de acceso y dispositivos.",
-        reply_markup=InlineKeyboardMarkup([
-            [InlineKeyboardButton("🔑 Crear key",callback_data="rsp:create"),InlineKeyboardButton("🔎 Consultar",callback_data="rsp:info")],
+    owner=rs_premium_is_owner(update,context)
+    rank="OWNER · CONTROL GLOBAL" if owner else "MINI ADMIN 2 · LICENCIAS PROPIAS"
+    rows=[
+            [InlineKeyboardButton("🔑 Emitir licencia",callback_data="rsp:create"),InlineKeyboardButton("🔎 Consultar",callback_data="rsp:info")],
             [InlineKeyboardButton("🔄 Reset HWID",callback_data="rsp:reset"),InlineKeyboardButton("🔒 Bloquear",callback_data="rsp:block")],
             [InlineKeyboardButton("🔓 Desbloquear",callback_data="rsp:unblock"),InlineKeyboardButton("📅 Renovar",callback_data="rsp:extend")],
-            [InlineKeyboardButton("📋 Buscar licencias",callback_data="rsp:list"),InlineKeyboardButton("📡 Estado API",callback_data="rsp:status")],
-            [InlineKeyboardButton("🌐 Panel web",url=RS_PREMIUM_URL+"/ios-admin")],
-            [InlineKeyboardButton("↩️ Volver",callback_data="rsp:home")]]))
+            [InlineKeyboardButton("📋 Mis licencias" if not owner else "📋 Buscar licencias",callback_data="rsp:list"),InlineKeyboardButton("📡 Estado API",callback_data="rsp:status")]]
+    if owner: rows.append([InlineKeyboardButton("🌐 Panel web",url=RS_PREMIUM_URL+"/ios-admin")])
+    rows.append([InlineKeyboardButton("↩️ Volver",callback_data="rsp:home")])
+    await update.effective_message.reply_text(
+        "💎 <b>RS EXTERNAL IOS</b>\n<code>PREMIUM LICENSE STUDIO</code>\n━━━━━━━━━━━━━━━━━━\n<b>"+rank+"</b>\n\nEmisión, vigencia y seguridad de dispositivos.\nSelecciona una operación.",
+        parse_mode=ParseMode.HTML,reply_markup=InlineKeyboardMarkup(rows))
+    return
+
 
 async def rs_premium_call(message, action, payload):
     try:
@@ -1641,7 +1684,7 @@ async def rs_premium_call(message, action, payload):
             if not rows:
                 await message.reply_text("Sin licencias para esta búsqueda.")
             if len(rows)>10 or result.get("next_offset") is not None:
-                await message.reply_text("Más resultados: pulsa Buscar y escribe el nombre, o utiliza el panel web para paginar.")
+                await message.reply_text("Más resultados: pulsa Buscar y escribe un nombre más específico.")
         elif action=="create":
             result=await asyncio.to_thread(rs_premium_request,"",payload)
             if not isinstance(result.get("key"),str) or not result.get("id"):
@@ -1658,6 +1701,23 @@ async def rs_premium_call(message, action, payload):
 
 async def rs_premium_callback(update,context):
     q=update.callback_query
+    if q.data.startswith("rsp:grant:"):
+        if not rs_premium_is_owner(update,context):
+            await q.answer("Solo el propietario",show_alert=True)
+            return
+        try: target=int(q.data.rsplit(":",1)[1])
+        except ValueError:
+            await q.answer("ID inválido",show_alert=True)
+            return
+        user=db.user(target)
+        if not user or user["role"]!="reseller":
+            await q.answer("Solo clientes aprobados",show_alert=True)
+            return
+        enabled=not rs_mini2(user)
+        db.set_private_setting("rs_mini2:"+str(target),"1" if enabled else "0")
+        await q.answer("Mini Admin 2 activado" if enabled else "Mini Admin 2 revocado")
+        await show_partner_manager(q.message,target)
+        return
     if not rs_premium_allowed(update,context):
         await q.answer("Acceso restringido",show_alert=True)
         return
@@ -1673,7 +1733,7 @@ async def rs_premium_callback(update,context):
             await q.edit_message_reply_markup(reply_markup=None)
         except BadRequest:
             pass
-        await rs_premium_call(q.message,state["action"],state["payload"])
+        await rs_premium_scoped_call(update,context,state["action"],state["payload"])
         return
     await q.answer()
     context.user_data.pop("rs_premium",None)
@@ -1682,7 +1742,7 @@ async def rs_premium_callback(update,context):
     elif action=="cancel":
         await q.message.reply_text("Operación cancelada.")
     elif action=="status":
-        await rs_premium_call(q.message,"status",{"search":"","offset":0})
+        await rs_premium_scoped_call(update,context,"status",{"search":"","offset":0})
     elif action in RS_PREMIUM_ACTIONS:
         context.user_data["rs_premium"]={"action":action,"expires":time.monotonic()+180}
         prompt={"create":"Escribe DÍAS DISPOSITIVOS NOMBRE. Ejemplo: 31 1 Cliente VIP.",
@@ -1765,10 +1825,10 @@ async def handle_text_menu(update: Update, context: ContextTypes.DEFAULT_TYPE) -
     if admin_panel and not can_control_keys(update.effective_user.id):
         await update.effective_message.reply_text("⛔ Este bot es privado.")
         return
-    if text in ("💎 API RS Premium", "💎 RS Premium API"):
+    if text in ("💎 API RS Premium", "💎 RS Premium API", "API RS Premium", "RS Premium API", developer_text("💎 API RS Premium"), developer_text("💎 RS Premium API"), developer_text("API RS Premium"), developer_text("RS Premium API")):
         await rs_premium_menu(update,context)
         return
-    if text in {b.text for m in (ADMIN_MENU, ADMIN_MENU_EN) for r in m.keyboard for b in r}:
+    if text in {b.text for m in (ADMIN_MENU, ADMIN_MENU_EN, USER_MENU, USER_MENU_EN) for r in m.keyboard for b in r}:
         context.user_data.pop("rs_premium",None)
     elif update.effective_message.text and await rs_premium_input(update,context,update.effective_message.text.strip()):
         return
