@@ -22,7 +22,7 @@ from zoneinfo import ZoneInfo
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, InputMediaPhoto, InputMediaVideo, KeyboardButton, MessageEntity, ReplyKeyboardMarkup, Update, WebAppInfo
 from telegram.constants import ParseMode
-from telegram.error import BadRequest
+from telegram.error import BadRequest, RetryAfter, TelegramError
 from telegram.ext import Application, ApplicationBuilder, CallbackQueryHandler, CommandHandler, ContextTypes, MessageHandler, filters
 
 from config import load_settings
@@ -860,7 +860,7 @@ def product_buttons(prefix: str, active_only: bool = True, user_id: int | None =
     for p in products:
         price = p["effective_price_cents"] if user_id else p["price_cents"]
         rows.append([InlineKeyboardButton(
-            f"{p['name']} · {money(price)} · Stock {p['stock']}",
+            f"{p['name']} · {p['duration_days']}d · {money(price)} · Stock {p['stock']}",
             callback_data=f"{prefix}:{p['id']}",
             icon_custom_emoji_id=p["custom_emoji_id"] if prefix == "buy" and custom_icons and p["custom_emoji_id"] else None,
         )])
@@ -1275,6 +1275,8 @@ async def deliver_certificate(bot, order) -> None:
         )
         db.mark_certificate_delivered(order["id"])
         _delivery_retry_after.pop(order_id, None)
+        _delivery_notice_sent.discard(order_id)
+        _wait_status_updated.pop(order_id, None)
     except Exception as exc:
         log.warning("No se pudo enviar el ZIP del certificado %s: %s", order["id"], exc)
         _delivery_retry_after[order_id] = time.monotonic() + 90
@@ -3252,13 +3254,7 @@ async def callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                  ("ESTADO", "DISPONIBLE" if p["stock"] > 0 else "AGOTADO")],
                 cover or randy_cover())
             cover_name = "rs-license-offer.jpg"
-            # The graphic already contains price, stock, duration and status.
-            # Keep the product description and a short native confirmation.
-            caption = (
-                f"<b>{product_name_html(p)}</b>\n\n"
-                f"{html.escape(p['description']) if p['description'] else 'Entrega automática inmediata'}\n\n"
-                "¿Confirmar compra?"
-            )
+            # Preserve native price, duration and stock text for accessibility.
         except Exception as exc:
             log.warning("Premium offer fallback: %s", type(exc).__name__)
         if cover:
@@ -3361,8 +3357,14 @@ async def cancel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
     log.exception("Error procesando actualización", exc_info=context.error)
+    if isinstance(context.error, RetryAfter):
+        log.warning("Telegram rate limit; suppressing error reply")
+        return
     if isinstance(update, Update) and update.effective_message:
-        await update.effective_message.reply_text("⚠️ Ocurrió un error. Intenta nuevamente.")
+        try:
+            await update.effective_message.reply_text("⚠️ Ocurrió un error. Intenta nuevamente.")
+        except TelegramError:
+            log.warning("Unable to send error reply", exc_info=True)
 
 
 def build_application(token: str, panel_name: str) -> Application:
