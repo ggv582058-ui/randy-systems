@@ -13,6 +13,7 @@ import signal
 import sqlite3
 import time
 import urllib.request
+import urllib.error
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from functools import lru_cache
@@ -66,7 +67,7 @@ ADMIN_MENU = ReplyKeyboardMarkup(
      [KeyboardButton("⚡ API Zentry"), KeyboardButton("🛡️ Control keys")],
      [KeyboardButton("📊 Estadísticas"), KeyboardButton("🌐 Idioma / Language")],
      [KeyboardButton("👤 Clientes"), KeyboardButton("🍎 Certificados")],
-     [KeyboardButton("📚 Compras")]],
+     [KeyboardButton("📚 Compras"), KeyboardButton("💎 API RS Premium")]],
     resize_keyboard=True,
 )
 ADMIN_MENU_EN = ReplyKeyboardMarkup(
@@ -77,7 +78,7 @@ ADMIN_MENU_EN = ReplyKeyboardMarkup(
      [KeyboardButton("⚡ Zentry API"), KeyboardButton("🛡️ Key control")],
      [KeyboardButton("📊 Statistics"), KeyboardButton("🌐 Language / Idioma")],
      [KeyboardButton("👤 Customers"), KeyboardButton("🍎 Certificates")],
-     [KeyboardButton("📚 Purchases")]],
+     [KeyboardButton("📚 Purchases"), KeyboardButton("💎 RS Premium API")]],
     resize_keyboard=True,
 )
 VIP_ADMIN_MENU = ReplyKeyboardMarkup(
@@ -243,6 +244,7 @@ MENU_ACTION_LABELS = {
     "Recargas": "topups", "Top-ups": "topups",
     "Anuncio global": "announcement", "Global announcement": "announcement",
     "API Zentry": "zentry", "Zentry API": "zentry",
+    "API RS Premium": "rs_premium", "RS Premium API": "rs_premium",
     "Control keys": "control_keys", "Key control": "control_keys",
     "Estadísticas": "stats", "Statistics": "stats",
     "Iniciar sesión": "login", "Sign in": "login",
@@ -1574,6 +1576,170 @@ async def key_info_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -
     await run_key_command(update, context, "keyinfo")
 
 
+RS_PREMIUM_URL = "https://randy-rs-premium-api-h8ky.onrender.com"
+RS_PREMIUM_ACTIONS = {"create":"Crear key","reset":"Reset HWID","block":"Bloquear key","unblock":"Desbloquear key","extend":"Renovar key","info":"Consultar key","list":"Buscar licencias"}
+
+class RSPremiumError(Exception):
+    pass
+
+class RSPremiumNoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+def rs_premium_request(path, payload):
+    secret = os.getenv("RS_BOT_TOKEN", "").strip()
+    if len(secret) < 32:
+        raise RSPremiumError("Falta configurar el token de integración en Render.")
+    req = urllib.request.Request(RS_PREMIUM_URL+"/admin/v1/keys"+path,
+        data=json.dumps(payload).encode(), headers={"Content-Type":"application/json","X-RS-Admin-Token":secret}, method="POST")
+    try:
+        with urllib.request.build_opener(RSPremiumNoRedirect()).open(req, timeout=25) as response:
+            result=json.loads(response.read(524288))
+        if not isinstance(result,dict):
+            raise RSPremiumError("Respuesta inválida. Comprueba el panel antes de repetir.")
+        return result
+    except urllib.error.HTTPError as exc:
+        raise RSPremiumError({400:"Datos inválidos.",401:"Token de integración rechazado.",404:"Licencia o ruta no encontrada."}.get(exc.code,"API HTTP "+str(exc.code)+". Comprueba el panel antes de repetir.")) from None
+    except (OSError,ValueError):
+        raise RSPremiumError("API no disponible o resultado incierto. Comprueba el panel antes de repetir.") from None
+
+def rs_premium_allowed(update,context):
+    return (panel(context)=="admin" and update.effective_chat.type=="private"
+            and update.effective_user.id in settings.admin_ids and is_admin(update.effective_user.id))
+
+def rs_premium_summary(row):
+    expiration=datetime.fromtimestamp(int(row["expires_at"]),timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    return (str(row.get("label") or "Sin nombre")+" · "+str(row.get("status",""))+
+            "\nVence: "+expiration+"\nDispositivos: "+str(row.get("devices",0))+"/"+str(row.get("max_devices",1))+"\nID: "+str(row["id"]))
+
+async def rs_premium_menu(update, context):
+    if not rs_premium_allowed(update,context):
+        await update.effective_message.reply_text("🔒 Acceso reservado al propietario.")
+        return
+    context.user_data.pop("rs_premium",None)
+    context.user_data.pop("flow",None)
+    context.user_data.pop("records_searching",None)
+    await update.effective_message.reply_text("💎 RS EXTERNAL IOS | PREMIUM\n━━━━━━━━━━━━━━━━━━\nLicencias independientes de ZentryAuth.\nControl de acceso y dispositivos.",
+        reply_markup=InlineKeyboardMarkup([
+            [InlineKeyboardButton("🔑 Crear key",callback_data="rsp:create"),InlineKeyboardButton("🔎 Consultar",callback_data="rsp:info")],
+            [InlineKeyboardButton("🔄 Reset HWID",callback_data="rsp:reset"),InlineKeyboardButton("🔒 Bloquear",callback_data="rsp:block")],
+            [InlineKeyboardButton("🔓 Desbloquear",callback_data="rsp:unblock"),InlineKeyboardButton("📅 Renovar",callback_data="rsp:extend")],
+            [InlineKeyboardButton("📋 Buscar licencias",callback_data="rsp:list"),InlineKeyboardButton("📡 Estado API",callback_data="rsp:status")],
+            [InlineKeyboardButton("🌐 Panel web",url=RS_PREMIUM_URL+"/ios-admin")],
+            [InlineKeyboardButton("↩️ Volver",callback_data="rsp:home")]]))
+
+async def rs_premium_call(message, action, payload):
+    try:
+        if action in ("list","status"):
+            result=await asyncio.to_thread(rs_premium_request,"/list",payload)
+            if action=="status":
+                await message.reply_text("✅ API autenticada y base de datos accesible.")
+                return
+            rows=result.get("items",[])
+            for row in rows[:10]:
+                await message.reply_text(rs_premium_summary(row),protect_content=True)
+            if not rows:
+                await message.reply_text("Sin licencias para esta búsqueda.")
+            if len(rows)>10 or result.get("next_offset") is not None:
+                await message.reply_text("Más resultados: pulsa Buscar y escribe el nombre, o utiliza el panel web para paginar.")
+        elif action=="create":
+            result=await asyncio.to_thread(rs_premium_request,"",payload)
+            if not isinstance(result.get("key"),str) or not result.get("id"):
+                raise RSPremiumError("Creación no confirmada. Comprueba el panel.")
+            await message.reply_text("✅ RS PREMIUM · LICENCIA CREADA\nNombre: "+payload["label"]+"\nKey: "+result["key"]+"\nDías: "+str(payload["duration_days"])+"\nID: "+result["id"]+"\nGuarda la key; solo se muestra al crearla.",protect_content=True)
+        else:
+            result=await asyncio.to_thread(rs_premium_request,"/manage",{"action":action,**payload})
+            await message.reply_text("✅ "+RS_PREMIUM_ACTIONS[action]+"\n"+rs_premium_summary(result),protect_content=True)
+    except RSPremiumError as exc:
+        await message.reply_text("⚠️ "+str(exc))
+    except Exception:
+        log.warning("RS Premium: operación no confirmada")
+        await message.reply_text("⚠️ Resultado no confirmado. No repitas sin comprobar el panel.")
+
+async def rs_premium_callback(update,context):
+    q=update.callback_query
+    if not rs_premium_allowed(update,context):
+        await q.answer("Acceso restringido",show_alert=True)
+        return
+    action=q.data.split(":",1)[1]
+    if action.startswith("ok:"):
+        state=context.user_data.get("rs_premium",{})
+        if state.get("nonce")!=action[3:] or time.monotonic()>state.get("expires",0):
+            await q.answer("Confirmación vencida o utilizada.",show_alert=True)
+            return
+        context.user_data.pop("rs_premium",None)
+        await q.answer("Procesando")
+        try:
+            await q.edit_message_reply_markup(reply_markup=None)
+        except BadRequest:
+            pass
+        await rs_premium_call(q.message,state["action"],state["payload"])
+        return
+    await q.answer()
+    context.user_data.pop("rs_premium",None)
+    if action=="home":
+        await send_home(update,context)
+    elif action=="cancel":
+        await q.message.reply_text("Operación cancelada.")
+    elif action=="status":
+        await rs_premium_call(q.message,"status",{"search":"","offset":0})
+    elif action in RS_PREMIUM_ACTIONS:
+        context.user_data["rs_premium"]={"action":action,"expires":time.monotonic()+180}
+        prompt={"create":"Escribe DÍAS DISPOSITIVOS NOMBRE. Ejemplo: 31 1 Cliente VIP.",
+                "extend":"Escribe DÍAS KEY_O_ID. Ejemplo: 30 RSR-...",
+                "list":"Escribe el nombre que buscas, o * para listar las últimas licencias."}.get(action,"Envía la key completa o el ID de la licencia.")
+        await q.message.reply_text(prompt,reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("Cancelar",callback_data="rsp:cancel")]]),protect_content=True)
+
+async def rs_premium_input(update,context,text):
+    state=context.user_data.get("rs_premium")
+    if not state:
+        return False
+    if not rs_premium_allowed(update,context):
+        context.user_data.pop("rs_premium",None)
+        return False
+    if time.monotonic()>state.get("expires",0):
+        context.user_data.pop("rs_premium",None)
+        await update.effective_message.reply_text("Solicitud vencida. Abre API RS Premium otra vez.")
+        return True
+    if state.get("nonce"):
+        await update.effective_message.reply_text("Confirma o cancela usando el botón anterior.")
+        return True
+    action=state["action"]
+    try:
+        if action=="create":
+            days,devices,label=text.split(maxsplit=2)
+            days,devices=int(days),int(devices)
+            if not 1<=days<=3650 or not 1<=devices<=10 or not 1<=len(label.strip())<=120:
+                raise ValueError()
+            payload={"duration_days":days,"max_devices":devices,"label":label.strip()}
+            target=label+" · "+str(days)+" días · "+str(devices)+" dispositivo(s)"
+        elif action=="list":
+            payload={"search":"" if text=="*" else text,"offset":0}
+        else:
+            if action=="extend":
+                days,key=text.split(maxsplit=1)
+                days=int(days)
+                if not 1<=days<=3650: raise ValueError()
+                payload={"target":key.strip(),"days":days}
+            else:
+                payload={"target":text.strip()}
+            if not re.fullmatch(r"[A-Za-z0-9_-]{4,128}",payload["target"]):
+                raise ValueError()
+            target="Licencia terminada en "+payload["target"][-4:]
+            if action=="extend": target+=" · "+str(payload["days"])+" días"
+    except (ValueError,TypeError):
+        await update.effective_message.reply_text("Formato inválido. Comprueba los datos o cancela.")
+        return True
+    if action in ("list","info"):
+        context.user_data.pop("rs_premium",None)
+        await rs_premium_call(update.effective_message,action,payload)
+        return True
+    nonce=secrets.token_hex(8)
+    context.user_data["rs_premium"]={"action":action,"payload":payload,"nonce":nonce,"expires":time.monotonic()+120}
+    await update.effective_message.reply_text("Confirmar: "+RS_PREMIUM_ACTIONS[action]+"\n"+target,reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("✅ Confirmar",callback_data="rsp:ok:"+nonce),InlineKeyboardButton("Cancelar",callback_data="rsp:cancel")]]),protect_content=True)
+    return True
+
+
 async def handle_text_menu(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     user = current_user(update)
     text = canonical_menu_text((update.effective_message.text or "").strip())
@@ -1598,6 +1764,13 @@ async def handle_text_menu(update: Update, context: ContextTypes.DEFAULT_TYPE) -
             return
     if admin_panel and not can_control_keys(update.effective_user.id):
         await update.effective_message.reply_text("⛔ Este bot es privado.")
+        return
+    if text in ("💎 API RS Premium", "💎 RS Premium API"):
+        await rs_premium_menu(update,context)
+        return
+    if text in {b.text for m in (ADMIN_MENU, ADMIN_MENU_EN) for r in m.keyboard for b in r}:
+        context.user_data.pop("rs_premium",None)
+    elif update.effective_message.text and await rs_premium_input(update,context,update.effective_message.text.strip()):
         return
     if text == "🌐 Idioma / Language":
         await choose_language(update)
@@ -2430,6 +2603,9 @@ async def callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     user = current_user(update)
     data = query.data or ""
     admin_panel = panel(context) == "admin"
+    if data.startswith("rsp:"):
+        await rs_premium_callback(update,context)
+        return
     if await stock_keys.callback(update, context):
         return
     if await external_keys.callback(update, context):
@@ -3375,6 +3551,7 @@ def build_application(token: str, panel_name: str) -> Application:
     app.add_handler(CommandHandler("bankey", ban_key_command))
     app.add_handler(CommandHandler("unbankey", unban_key_command))
     app.add_handler(CommandHandler("keyinfo", key_info_command))
+    app.add_handler(CommandHandler("rspremium", rs_premium_menu))
     app.add_handler(CallbackQueryHandler(callback))
     app.add_handler(MessageHandler(filters.ALL & ~filters.COMMAND, handle_text_menu))
     app.add_error_handler(error_handler)
