@@ -1689,13 +1689,16 @@ def rs_order_table(con):
         balance_after INTEGER NOT NULL, license_id TEXT, created_at TEXT NOT NULL)""")
 
 def rs_reserve(uid,payload):
-    if payload.get("max_devices")!=1:
-        raise RSPremiumError("Cada key admite un dispositivo.")
+    qty=payload.get("quantity",1)
+    if payload.get("max_devices")!=1 or not isinstance(qty,int) or not 1<=qty<=10:
+        raise RSPremiumError("Cada key admite un dispositivo; máximo 10 keys por compra.")
     ref=payload["request_id"]
+    refs=[ref] if qty==1 else [hashlib.sha256((ref+":"+str(i)).encode()).hexdigest()[:32] for i in range(1,qty+1)]
     with db.transaction() as con:
         rs_order_table(con)
-        old=con.execute("SELECT * FROM rs_premium_orders WHERE ref=? AND user_id=?",(ref,uid)).fetchone()
-        if old: return dict(old)
+        old=[con.execute("SELECT * FROM rs_premium_orders WHERE ref=? AND user_id=?",(r,uid)).fetchone() for r in refs]
+        if all(old): return [dict(r) for r in old]
+        if any(old): raise RSPremiumError("Compra ya registrada. Revisa el historial antes de repetir.")
         user=con.execute("SELECT * FROM users WHERE telegram_id=?",(uid,)).fetchone()
         role=user["role"] if user else ""
         permission_key=("rs_mini2_owner_test:" if role=="admin" else "rs_mini2:")+str(uid)
@@ -1706,20 +1709,32 @@ def rs_reserve(uid,payload):
         if not price or price["id"]!=payload["product_id"] or price["price"]!=payload["quoted_price"]:
             raise RSPremiumError("El precio cambió o el plan ya no está disponible. No se descontó saldo.")
         cents=int(price["price"])
-        if cents<=0 or user["balance_cents"]<cents:
+        total=cents*qty
+        if cents<=0 or user["balance_cents"]<total:
             raise RSPremiumError("Saldo insuficiente. No se generó ninguna key.")
-        balance=user["balance_cents"]-cents
+        balance=user["balance_cents"]-total
         now=datetime.now(timezone.utc).isoformat()
-        remote={k:payload[k] for k in ("request_id","duration_days","max_devices","label","delegated_owner")}
         con.execute("UPDATE users SET balance_cents=?,updated_at=? WHERE telegram_id=?",(balance,now,uid))
-        con.execute("INSERT INTO ledger(user_id,kind,amount_cents,balance_after_cents,reference,created_at) VALUES(?,?,?,?,?,?)",(uid,"purchase",-cents,balance,"rs-premium:"+ref,now))
-        con.execute("INSERT INTO rs_premium_orders(ref,user_id,product_id,price_cents,payload,status,balance_after,created_at) VALUES(?,?,?,?,?,'pending',?,?)",(ref,uid,price["id"],cents,json.dumps(remote),balance,now))
-        return {"ref":ref,"user_id":uid,"price_cents":cents,"payload":json.dumps(remote),"status":"pending","balance_after":balance}
+        orders=[]
+        for i,child_ref in enumerate(refs,1):
+            remote={k:payload[k] for k in ("duration_days","max_devices","label","delegated_owner")}
+            remote["request_id"]=child_ref
+            if qty>1: remote["label"]=remote["label"][:110]+" #"+str(i).zfill(2)
+            after=user["balance_cents"]-cents*i
+            con.execute("INSERT INTO ledger(user_id,kind,amount_cents,balance_after_cents,reference,created_at) VALUES(?,?,?,?,?,?)",(uid,"purchase",-cents,after,"rs-premium:"+child_ref,now))
+            con.execute("INSERT INTO rs_premium_orders(ref,user_id,product_id,price_cents,payload,status,balance_after,created_at) VALUES(?,?,?,?,?,'pending',?,?)",(child_ref,uid,price["id"],cents,json.dumps(remote),after,now))
+            orders.append({"ref":child_ref,"user_id":uid,"price_cents":cents,"payload":json.dumps(remote),"status":"pending","balance_after":after})
+        return orders
+
 
 def rs_order_complete(uid,ref,license_id):
     with db.transaction() as con:
         rs_order_table(con)
         con.execute("UPDATE rs_premium_orders SET status='completed',license_id=? WHERE ref=? AND user_id=?",(license_id,ref,uid))
+
+def rs_copy_markup(key):
+    from telegram import CopyTextButton
+    return InlineKeyboardMarkup([[InlineKeyboardButton("📋 Copiar key",copy_text=CopyTextButton(str(key)),style="primary")]])
 
 async def rs_paid_delivery(message,row):
     try:
@@ -1729,10 +1744,12 @@ async def rs_paid_delivery(message,row):
         await asyncio.to_thread(rs_order_complete,row["user_id"],row["ref"],result["id"])
         expiry=datetime.fromtimestamp(int(result["expires_at"]),timezone.utc).strftime("%d/%m/%Y %H:%M UTC")
         payload=json.loads(row["payload"])
-        await message.reply_text("💎 <b>RS EXTERNAL IOS</b>\n<code>PREMIUM · LICENCIA DIGITAL</code>\n━━━━━━━━━━━━━━━━━━\n✅ <b>COMPRA CONFIRMADA</b>\nCliente: <b>"+html.escape(payload["label"])+"</b>\n\n<b>KEY DE ACTIVACIÓN</b>\n<code>"+html.escape(result["key"])+"</code>\n\nVigencia: "+str(payload["duration_days"])+" días\nDispositivos: "+str(payload["max_devices"])+"\nVencimiento: "+expiry+"\n━━━━━━━━━━━━━━━━━━\n<b>Importe: "+money(row["price_cents"])+"</b>\nSaldo después de la compra: "+money(row["balance_after"])+"\nReferencia: <code>"+row["ref"]+"</code>\n━━━━━━━━━━━━━━━━━━\nConserva tu key en un lugar seguro.",parse_mode=ParseMode.HTML,protect_content=True)
+        await message.reply_text("💎 <b>RS EXTERNAL IOS</b>\n<code>PREMIUM · LICENCIA DIGITAL</code>\n━━━━━━━━━━━━━━━━━━\n✅ <b>COMPRA CONFIRMADA</b>\nCliente: <b>"+html.escape(payload["label"])+"</b>\n\n<b>KEY DE ACTIVACIÓN</b>\n<code>"+html.escape(result["key"])+"</code>\n\nVigencia: "+str(payload["duration_days"])+" días\nDispositivos: "+str(payload["max_devices"])+"\nVencimiento: "+expiry+"\n━━━━━━━━━━━━━━━━━━\n<b>Importe: "+money(row["price_cents"])+"</b>\nSaldo después de la compra: "+money(row["balance_after"])+"\nReferencia: <code>"+row["ref"]+"</code>\n━━━━━━━━━━━━━━━━━━\nConserva tu key en un lugar seguro.",parse_mode=ParseMode.HTML,protect_content=True,reply_markup=rs_copy_markup(result["key"]))
+        return True
     except Exception:
         log.warning("RS Premium paid order %s requires recovery",row["ref"])
         await message.reply_text("⚠️ Compra registrada, entrega pendiente. Recupera tu pedido desde Mis compras; no vuelvas a comprar la misma licencia.",reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("📦 Recuperar pedido",callback_data="rsp:recover:"+row["ref"])]]),protect_content=True)
+        return False
 
 def rs_client_price_target(target):
     user=db.user(target)
@@ -1809,7 +1826,7 @@ async def rs_premium_scoped_call(update,context,action,payload):
     if action=="create" and not 1<=int(payload.get("duration_days",0))<=365:
         await update.effective_message.reply_text("Vigencia permitida: 1 a 365 días. No se descontó saldo.")
         return
-    if action=="create" and payload.get("max_devices")!=1:
+    if action=="create" and (payload.get("max_devices")!=1 or not isinstance(payload.get("quantity",1),int) or not 1<=payload.get("quantity",1)<=10):
         await update.effective_message.reply_text("Cada key admite un dispositivo. Inicia una nueva emisión. No se descontó saldo.")
         return
     if action=="create" and owner==("quoted_price" in payload):
@@ -1833,15 +1850,27 @@ async def rs_premium_scoped_call(update,context,action,payload):
             return
         if action=="create":
             try:
-                row=await asyncio.to_thread(rs_reserve,update.effective_user.id,payload)
+                orders=await asyncio.to_thread(rs_reserve,update.effective_user.id,payload)
             except RSPremiumError as exc:
                 await update.effective_message.reply_text("⚠️ "+str(exc))
                 return
             except Exception:
                 await update.effective_message.reply_text("⚠️ No se confirmó el registro de la compra. Revisa Mis compras antes de repetir.")
                 return
-            await rs_paid_delivery(update.effective_message,row)
+            delivered=0
+            for row in orders:
+                if not await rs_paid_delivery(update.effective_message,row): break
+                delivered+=1
+            if len(orders)>1:
+                await update.effective_message.reply_text("🔷 LOTE PREMIUM · "+str(delivered)+"/"+str(len(orders))+" entregadas\nTotal registrado: "+money(sum(r["price_cents"] for r in orders))+"\nSaldo: "+money(orders[-1]["balance_after"])+("\nRecupera las pendientes desde el historial sin volver a pagar." if delivered<len(orders) else ""),reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("Historial de compras",callback_data="rsp:orders",style="primary")]]),protect_content=True)
             return
+    if action=="create":
+        qty=payload.get("quantity",1)
+        for i in range(1,qty+1):
+            child={k:payload[k] for k in ("duration_days","max_devices","label")}
+            if qty>1: child["label"]=child["label"][:110]+" #"+str(i).zfill(2)
+            if not await rs_premium_call(update.effective_message,action,child): break
+        return
     await rs_premium_call(update.effective_message,action,payload)
 
 
@@ -1863,7 +1892,7 @@ async def rs_premium_menu(update, context):
     testing=rs_mini2_owner_test(db.user(update.effective_user.id))
     rank="OWNER · CONTROL GLOBAL" if owner else ("MINI ADMIN 2 · MODO PRUEBA" if testing else "MINI ADMIN 2 · LICENCIAS PROPIAS")
     rows=[
-        [InlineKeyboardButton("🔑 Crear keys",callback_data="rsp:create",style="success")],
+        [InlineKeyboardButton("🔑 Crear keys",callback_data="rsp:create",style="primary")],
         [InlineKeyboardButton("🔎 Consultar keys",callback_data="rsp:list",style="primary"),InlineKeyboardButton("🔄 Reset HWID",callback_data="rsp:reset",style="primary")],
         [InlineKeyboardButton("🔒 Bloquear",callback_data="rsp:block",style="danger"),InlineKeyboardButton("🔓 Desbloquear",callback_data="rsp:unblock")],
     ]
@@ -1875,7 +1904,7 @@ async def rs_premium_menu(update, context):
     if testing: rows.append([InlineKeyboardButton("↩ Finalizar prueba",callback_data="rsp:testoff")])
     rows.append([InlineKeyboardButton("↩️ Volver",callback_data="rsp:home")])
     await update.effective_message.reply_text(
-        "💎 <b>RS EXTERNAL IOS</b>\n<code>PREMIUM LICENSE STUDIO · V3</code>\n━━━━━━━━━━━━━━━━━━\n<b>"+rank+"</b>\n💳 Saldo: <b>"+money(db.user(update.effective_user.id)["balance_cents"])+"</b>\n━━━━━━━━━━━━━━━━━━\nLicencias privadas · 1 a 365 días",
+        "💎 <b>RS EXTERNAL IOS</b>\n<code>PREMIUM LICENSE STUDIO · V4</code>\n━━━━━━━━━━━━━━━━━━\n<b>"+rank+"</b>\n💳 Saldo: <b>"+money(db.user(update.effective_user.id)["balance_cents"])+"</b>\n━━━━━━━━━━━━━━━━━━\nLicencias privadas · 1 a 365 días",
         parse_mode=ParseMode.HTML,reply_markup=InlineKeyboardMarkup(rows))
     return
 
@@ -1899,7 +1928,8 @@ async def rs_premium_call(message, action, payload):
             if not isinstance(result.get("key"),str) or not result.get("id"):
                 raise RSPremiumError("Creación no confirmada. Comprueba el panel.")
             expiry=datetime.fromtimestamp(int(result["expires_at"]),timezone.utc).strftime("%d/%m/%Y %H:%M UTC")
-            await message.reply_text("✅ RS PREMIUM · LICENCIA CREADA\n━━━━━━━━━━━━━━━━━━\nNombre: "+payload["label"]+"\nKey: "+result["key"]+"\nDías: "+str(payload["duration_days"])+"\nDispositivos: "+str(payload["max_devices"])+"\nVence: "+expiry+"\nID: "+result["id"]+"\nGuarda la key; solo se muestra al crearla.",protect_content=True)
+            await message.reply_text("✅ RS PREMIUM · LICENCIA CREADA\n━━━━━━━━━━━━━━━━━━\nNombre: "+payload["label"]+"\nKey: "+result["key"]+"\nDías: "+str(payload["duration_days"])+"\nDispositivos: "+str(payload["max_devices"])+"\nVence: "+expiry+"\nID: "+result["id"]+"\nGuarda la key; solo se muestra al crearla.",protect_content=True,reply_markup=rs_copy_markup(result["key"]))
+            return True
         else:
             result=await asyncio.to_thread(rs_premium_request,"/manage",{"action":action,**payload})
             await message.reply_text("✅ "+RS_PREMIUM_ACTIONS[action]+"\n"+rs_premium_summary(result),protect_content=True)
@@ -1925,12 +1955,12 @@ def rs_duration_keyboard(page=0,uid=None):
         return ("1 año" if d==365 else str(d)+"d")+" · "+(money(price["price"]) if price else "Sin tarifa")
     presets=[1,3,5,7,10,15,20,25,30,31,45,60,90,120,180,365]
     if page==0:
-        rows=[[InlineKeyboardButton(label(d),callback_data="rsp:day:"+str(d)) for d in presets[i:i+2]] for i in range(0,len(presets),2)]
+        rows=[[InlineKeyboardButton(label(d),callback_data="rsp:day:"+str(d),style="primary") for d in presets[i:i+2]] for i in range(0,len(presets),2)]
         rows.append([InlineKeyboardButton("📅 Todos los días (1–365)",callback_data="rsp:days:1")])
     else:
         page=max(1,min(13,page))
         days=list(range((page-1)*30+1,min(page*30,365)+1))
-        rows=[[InlineKeyboardButton(label(d),callback_data="rsp:day:"+str(d)) for d in days[i:i+2]] for i in range(0,len(days),2)]
+        rows=[[InlineKeyboardButton(label(d),callback_data="rsp:day:"+str(d),style="primary") for d in days[i:i+2]] for i in range(0,len(days),2)]
         nav=[]
         if page>1: nav.append(InlineKeyboardButton("‹ Anterior",callback_data="rsp:days:"+str(page-1)))
         if page<13: nav.append(InlineKeyboardButton("Siguiente ›",callback_data="rsp:days:"+str(page+1)))
@@ -1944,12 +1974,18 @@ async def rs_create_days(update,context):
     message=update.effective_message
     uid=None if rs_premium_global(update,context) else update.effective_user.id
     context.user_data["rs_premium"]={"action":"create","step":"days","expires":time.monotonic()+600}
-    await message.reply_text("💎 RS EXTERNAL IOS • EMISIÓN\n━━━━━━━━━━━━━━━━━━\n01 / 02 · VIGENCIA\nSelecciona la cantidad de días. El plazo empieza al confirmar la emisión.\nVigencia máxima: 365 días (1 año).",reply_markup=rs_duration_keyboard(uid=uid),protect_content=True)
+    await message.reply_text("💎 RS EXTERNAL IOS • EMISIÓN\n━━━━━━━━━━━━━━━━━━\n01 / 03 · VIGENCIA\nSelecciona la cantidad de días. El plazo empieza al confirmar la emisión.\nVigencia máxima: 365 días (1 año).",reply_markup=rs_duration_keyboard(uid=uid),protect_content=True)
 
-async def rs_create_name(message,state,days):
-    state.update(step="name",days=days,devices=1,expires=time.monotonic()+600)
-    rows=[[InlineKeyboardButton("↩ Cambiar duración",callback_data="rsp:create"),InlineKeyboardButton("Cancelar",callback_data="rsp:cancel",style="danger")]]
-    await message.reply_text("02 / 02 · NOMBRE PERSONALIZADO\nVigencia: "+str(days)+" días\nDispositivo: 1 (fijo)\nEscribe el nombre que deseas mostrar en la licencia y el recibo.",reply_markup=InlineKeyboardMarkup(rows),protect_content=True)
+async def rs_create_quantity(message,state,days):
+    state.update(step="quantity",days=days,devices=1,expires=time.monotonic()+600)
+    rows=[[InlineKeyboardButton(str(n)+" key"+("s" if n>1 else ""),callback_data="rsp:qty:"+str(n),style="primary") for n in range(i,min(i+3,11))] for i in (1,4,7,10)]
+    rows.append([InlineKeyboardButton("↩ Cambiar duración",callback_data="rsp:create"),InlineKeyboardButton("Cancelar",callback_data="rsp:cancel",style="danger")])
+    await message.reply_text("🔷 02 / 03 · CANTIDAD DE KEYS\nVigencia: "+str(days)+" días por key\nCada key es independiente y admite un dispositivo.\n¿Cuántas keys deseas?",reply_markup=InlineKeyboardMarkup(rows),protect_content=True)
+
+async def rs_create_name(message,state,qty):
+    state.update(step="name",quantity=qty,devices=1,expires=time.monotonic()+600)
+    rows=[[InlineKeyboardButton("↩ Cambiar cantidad",callback_data="rsp:create"),InlineKeyboardButton("Cancelar",callback_data="rsp:cancel",style="danger")]]
+    await message.reply_text("🔷 03 / 03 · NOMBRE PERSONALIZADO\nVigencia: "+str(state["days"])+" días\nCantidad: "+str(qty)+" key(s)\nEscribe el nombre que deseas mostrar. Si compras varias, se numerarán automáticamente.",reply_markup=InlineKeyboardMarkup(rows),protect_content=True)
 
 
 async def rs_premium_callback(update,context):
@@ -2071,7 +2107,7 @@ async def rs_premium_callback(update,context):
         with db.transaction() as con:
             rs_order_table(con)
             if action=="orders":
-                orders=con.execute("SELECT * FROM rs_premium_orders WHERE user_id=? ORDER BY created_at DESC LIMIT 10",(uid,)).fetchall()
+                orders=con.execute("SELECT * FROM rs_premium_orders WHERE user_id=? ORDER BY created_at DESC,ref DESC LIMIT 10",(uid,)).fetchall()
             else:
                 orders=con.execute("SELECT * FROM rs_premium_orders WHERE user_id=? AND ref=?",(uid,action[8:])).fetchall()
         if not orders:
@@ -2088,6 +2124,19 @@ async def rs_premium_callback(update,context):
                 await q.message.reply_text("⚠️ API no disponible. No se realizó ningún cargo adicional.")
                 return
             await rs_paid_delivery(q.message,dict(orders[0]))
+        return
+    if action.startswith("qty:"):
+        state=context.user_data.get("rs_premium",{})
+        if state.get("action")!="create" or state.get("step")!="quantity" or time.monotonic()>state.get("expires",0):
+            await q.answer("Abre Crear keys de nuevo.",show_alert=True)
+            return
+        try: qty=int(action.split(":",1)[1])
+        except ValueError: qty=0
+        if not 1<=qty<=10:
+            await q.answer("Cantidad inválida.",show_alert=True)
+            return
+        await q.answer()
+        await rs_create_name(q.message,state,qty)
         return
     if action.startswith("dev:"):
         await q.answer("Cada key es para un dispositivo. Inicia una nueva emisión.",show_alert=True)
@@ -2124,7 +2173,7 @@ async def rs_premium_callback(update,context):
                 await q.answer("Sin tarifa asignada para esta duración.",show_alert=True)
                 return
             await q.answer()
-            await rs_create_name(q.message,state,n)
+            await rs_create_quantity(q.message,state,n)
         return
     if action.startswith("ok:"):
         state=context.user_data.get("rs_premium",{})
@@ -2225,13 +2274,16 @@ async def rs_premium_input(update,context,text):
                 if not rs_premium_global(update,context) and not rs_price(update.effective_user.id,days):
                     await update.effective_message.reply_text("Duración sin tarifa asignada. Elige otra.")
                     return True
-                await rs_create_name(update.effective_message,state,days)
+                await rs_create_quantity(update.effective_message,state,days)
                 return True
             if step=="days":
                 await update.effective_message.reply_text("Selecciona una duración con los botones, o pulsa Duración personalizada.")
                 return True
             if step=="devices":
-                await rs_create_name(update.effective_message,state,state["days"])
+                await rs_create_quantity(update.effective_message,state,state["days"])
+                return True
+            if step=="quantity":
+                await update.effective_message.reply_text("Selecciona la cantidad de keys con los botones.")
                 return True
             if step!="name":
                 context.user_data.pop("rs_premium",None)
@@ -2239,7 +2291,9 @@ async def rs_premium_input(update,context,text):
                 return True
             days,devices,label=state["days"],1,text.strip()
             if not 1<=days<=365 or not 1<=len(label)<=120: raise ValueError()
-            payload={"duration_days":days,"max_devices":devices,"label":label}
+            qty=state.get("quantity",1)
+            if not 1<=qty<=10: raise ValueError()
+            payload={"duration_days":days,"max_devices":devices,"label":label,"quantity":qty}
             if not rs_premium_global(update,context):
                 price=rs_price(update.effective_user.id,days)
                 if not price:
@@ -2247,10 +2301,11 @@ async def rs_premium_input(update,context,text):
                     return True
                 payload.update(product_id=price["id"],quoted_price=price["price"],request_id=secrets.token_hex(16))
             expiry=(datetime.now(timezone.utc)+timedelta(days=days)).strftime("%d/%m/%Y %H:%M UTC")
-            target="Nombre: "+label+"\nVigencia: "+str(days)+" días\nDispositivos: "+str(devices)+"\nInicio: al confirmar la emisión\nVencimiento estimado: "+expiry
+            target="Nombre: "+label+"\nCantidad: "+str(qty)+" keys\nVigencia por key: "+str(days)+" días\nDispositivos por key: 1\nInicio: al confirmar la emisión\nVencimiento estimado: "+expiry
             if "quoted_price" in payload:
                 balance=db.user(update.effective_user.id)["balance_cents"]
-                target+="\n━━━━━━━━━━━━━━━━━━\nPrecio: "+money(payload["quoted_price"])+"\nSaldo disponible: "+money(balance)+"\n"+("Saldo restante: "+money(balance-payload["quoted_price"]) if balance>=payload["quoted_price"] else "Saldo insuficiente")
+                total=payload["quoted_price"]*qty
+                target+="\n━━━━━━━━━━━━━━━━━━\nPrecio unitario: "+money(payload["quoted_price"])+"\nTotal: "+money(total)+"\nSaldo disponible: "+money(balance)+"\n"+("Saldo restante: "+money(balance-total) if balance>=total else "Saldo insuficiente")
         elif action=="list":
             query=text.strip()
             if re.fullmatch(r"RSR-(?:[A-Fa-f0-9]{6}-){4}[A-Fa-f0-9]{6}",query):
