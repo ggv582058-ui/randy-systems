@@ -1610,8 +1610,38 @@ def rs_premium_is_owner(update,context):
     return (panel(context)=="admin" and update.effective_chat.type=="private"
             and update.effective_user.id in settings.admin_ids and is_admin(update.effective_user.id))
 
+def rs_mini2_owner_test(user):
+    return bool(user and user["role"]=="admin" and user["telegram_id"] in settings.admin_ids
+                and db.private_setting("rs_mini2_owner_test:"+str(user["telegram_id"]))=="1")
+
 def rs_mini2(user):
-    return bool(user and user["role"]=="reseller" and db.private_setting("rs_mini2:"+str(user["telegram_id"]))=="1")
+    return bool(rs_mini2_owner_test(user) or (user and user["role"]=="reseller" and db.private_setting("rs_mini2:"+str(user["telegram_id"]))=="1"))
+
+def rs_premium_global(update,context):
+    return rs_premium_is_owner(update,context) and not context.user_data.get("rs_mini2_preview")
+
+async def rs_mini2_test(update,context,enabled=True):
+    user=current_user(update)
+    if not update.effective_chat or update.effective_chat.type!="private" or user["role"]!="admin" or update.effective_user.id not in settings.admin_ids:
+        await update.effective_message.reply_text("🔒 Prueba reservada al propietario.")
+        return
+    db.set_private_setting("rs_mini2_owner_test:"+str(update.effective_user.id),"1" if enabled else "0")
+    context.user_data.pop("rs_premium",None)
+    context.user_data.pop("flow",None)
+    context.user_data.pop("rs_mini2_preview",None)
+    if enabled and panel(context)=="admin":
+        context.user_data["rs_mini2_preview"]=True
+    if enabled:
+        await update.effective_message.reply_text("🧪 Modo Mini Admin 2 activado. Tu rango Owner no cambia. También puedes abrir el bot de clientes y usar /start. Solo administra tus propias licencias de prueba.")
+        await rs_premium_menu(update,context)
+    else:
+        await send_home(update,context,"✅ Prueba finalizada. Permisos Owner conservados.")
+
+async def rs_mini2_test_on(update,context):
+    await rs_mini2_test(update,context,True)
+
+async def rs_mini2_test_off(update,context):
+    await rs_mini2_test(update,context,False)
 
 def rs_premium_allowed(update,context):
     return bool(update.effective_chat and update.effective_user and update.effective_chat.type=="private" and
@@ -1624,10 +1654,10 @@ def rs_mini2_keyboard(user, markup):
     return ReplyKeyboardMarkup(rows,resize_keyboard=True)
 
 async def rs_premium_scoped_call(update,context,action,payload):
-    if not rs_premium_allowed(update,context):
-        await update.effective_message.reply_text("🔒 Acceso revocado.")
+    if not rs_premium_allowed(update,context) or (context.user_data.get("rs_mini2_preview") and not rs_mini2_owner_test(db.user(update.effective_user.id))):
+        await update.effective_message.reply_text("🔒 Acceso revocado. Vuelve al menú.")
         return
-    owner=rs_premium_is_owner(update,context)
+    owner=rs_premium_global(update,context)
     if not owner:
         scope=str(update.effective_user.id)
         try:
@@ -1656,14 +1686,18 @@ async def rs_premium_menu(update, context):
     context.user_data.pop("rs_premium",None)
     context.user_data.pop("flow",None)
     context.user_data.pop("records_searching",None)
-    owner=rs_premium_is_owner(update,context)
-    rank="OWNER · CONTROL GLOBAL" if owner else "MINI ADMIN 2 · LICENCIAS PROPIAS"
+    owner=rs_premium_global(update,context)
+    testing=rs_mini2_owner_test(db.user(update.effective_user.id))
+    rank="OWNER · CONTROL GLOBAL" if owner else ("MINI ADMIN 2 · MODO PRUEBA" if testing else "MINI ADMIN 2 · LICENCIAS PROPIAS")
     rows=[
             [InlineKeyboardButton("🔑 Emitir licencia",callback_data="rsp:create"),InlineKeyboardButton("🔎 Consultar",callback_data="rsp:info")],
             [InlineKeyboardButton("🔄 Reset HWID",callback_data="rsp:reset"),InlineKeyboardButton("🔒 Bloquear",callback_data="rsp:block")],
             [InlineKeyboardButton("🔓 Desbloquear",callback_data="rsp:unblock"),InlineKeyboardButton("📅 Renovar",callback_data="rsp:extend")],
             [InlineKeyboardButton("📋 Mis licencias" if not owner else "📋 Buscar licencias",callback_data="rsp:list"),InlineKeyboardButton("📡 Estado API",callback_data="rsp:status")]]
-    if owner: rows.append([InlineKeyboardButton("🌐 Panel web",url=RS_PREMIUM_URL+"/ios-admin")])
+    if owner:
+        rows.append([InlineKeyboardButton("🌐 Panel web",url=RS_PREMIUM_URL+"/ios-admin")])
+        rows.append([InlineKeyboardButton("🧪 Probar Mini Admin 2",callback_data="rsp:teston")])
+    if testing: rows.append([InlineKeyboardButton("↩ Finalizar prueba",callback_data="rsp:testoff")])
     rows.append([InlineKeyboardButton("↩️ Volver",callback_data="rsp:home")])
     await update.effective_message.reply_text(
         "💎 <b>RS EXTERNAL IOS</b>\n<code>PREMIUM LICENSE STUDIO</code>\n━━━━━━━━━━━━━━━━━━\n<b>"+rank+"</b>\n\nEmisión, vigencia y seguridad de dispositivos.\nSelecciona una operación.",
@@ -1701,6 +1735,10 @@ async def rs_premium_call(message, action, payload):
 
 async def rs_premium_callback(update,context):
     q=update.callback_query
+    if q.data in ("rsp:teston","rsp:testoff"):
+        await q.answer()
+        await rs_mini2_test(update,context,q.data=="rsp:teston")
+        return
     if q.data.startswith("rsp:grant:"):
         if not rs_premium_is_owner(update,context):
             await q.answer("Solo el propietario",show_alert=True)
@@ -1738,6 +1776,7 @@ async def rs_premium_callback(update,context):
     await q.answer()
     context.user_data.pop("rs_premium",None)
     if action=="home":
+        context.user_data.pop("rs_mini2_preview",None)
         await send_home(update,context)
     elif action=="cancel":
         await q.message.reply_text("Operación cancelada.")
@@ -3612,6 +3651,8 @@ def build_application(token: str, panel_name: str) -> Application:
     app.add_handler(CommandHandler("unbankey", unban_key_command))
     app.add_handler(CommandHandler("keyinfo", key_info_command))
     app.add_handler(CommandHandler("rspremium", rs_premium_menu))
+    app.add_handler(CommandHandler("miniadmin2test", rs_mini2_test_on))
+    app.add_handler(CommandHandler("miniadmin2off", rs_mini2_test_off))
     app.add_handler(CallbackQueryHandler(callback))
     app.add_handler(MessageHandler(filters.ALL & ~filters.COMMAND, handle_text_menu))
     app.add_error_handler(error_handler)
