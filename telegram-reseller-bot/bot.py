@@ -1723,7 +1723,8 @@ async def rs_premium_call(message, action, payload):
             result=await asyncio.to_thread(rs_premium_request,"",payload)
             if not isinstance(result.get("key"),str) or not result.get("id"):
                 raise RSPremiumError("Creación no confirmada. Comprueba el panel.")
-            await message.reply_text("✅ RS PREMIUM · LICENCIA CREADA\nNombre: "+payload["label"]+"\nKey: "+result["key"]+"\nDías: "+str(payload["duration_days"])+"\nID: "+result["id"]+"\nGuarda la key; solo se muestra al crearla.",protect_content=True)
+            expiry=datetime.fromtimestamp(int(result["expires_at"]),timezone.utc).strftime("%d/%m/%Y %H:%M UTC")
+            await message.reply_text("✅ RS PREMIUM · LICENCIA CREADA\n━━━━━━━━━━━━━━━━━━\nNombre: "+payload["label"]+"\nKey: "+result["key"]+"\nDías: "+str(payload["duration_days"])+"\nDispositivos: "+str(payload["max_devices"])+"\nVence: "+expiry+"\nID: "+result["id"]+"\nGuarda la key; solo se muestra al crearla.",protect_content=True)
         else:
             result=await asyncio.to_thread(rs_premium_request,"/manage",{"action":action,**payload})
             await message.reply_text("✅ "+RS_PREMIUM_ACTIONS[action]+"\n"+rs_premium_summary(result),protect_content=True)
@@ -1732,6 +1733,34 @@ async def rs_premium_call(message, action, payload):
     except Exception:
         log.warning("RS Premium: operación no confirmada")
         await message.reply_text("⚠️ Resultado no confirmado. No repitas sin comprobar el panel.")
+
+def rs_duration_keyboard(page=0):
+    presets=[1,3,5,7,10,15,20,25,30,31,45,60,90,120,180,365,730,1095]
+    if page==0:
+        rows=[[InlineKeyboardButton(str(d)+" días",callback_data="rsp:day:"+str(d)) for d in presets[i:i+3]] for i in range(0,len(presets),3)]
+        rows.append([InlineKeyboardButton("📅 Todos los días (1–366)",callback_data="rsp:days:1")])
+    else:
+        page=max(1,min(13,page))
+        days=list(range((page-1)*30+1,min(page*30,366)+1))
+        rows=[[InlineKeyboardButton(str(d),callback_data="rsp:day:"+str(d)) for d in days[i:i+5]] for i in range(0,len(days),5)]
+        nav=[]
+        if page>1: nav.append(InlineKeyboardButton("‹ Anterior",callback_data="rsp:days:"+str(page-1)))
+        if page<13: nav.append(InlineKeyboardButton("Siguiente ›",callback_data="rsp:days:"+str(page+1)))
+        if nav: rows.append(nav)
+        rows.append([InlineKeyboardButton("↩ Duraciones rápidas",callback_data="rsp:days:0")])
+    rows.append([InlineKeyboardButton("✏️ Duración personalizada",callback_data="rsp:customday")])
+    rows.append([InlineKeyboardButton("Cancelar",callback_data="rsp:cancel")])
+    return InlineKeyboardMarkup(rows)
+
+async def rs_create_days(message,context):
+    context.user_data["rs_premium"]={"action":"create","step":"days","expires":time.monotonic()+600}
+    await message.reply_text("💎 RS EXTERNAL IOS • EMISIÓN\n━━━━━━━━━━━━━━━━━━\n01 / 03 · VIGENCIA\nSelecciona la cantidad de días. El plazo empieza al confirmar la emisión.\nTambién puedes elegir cualquier día del año o una duración personalizada.",reply_markup=rs_duration_keyboard(),protect_content=True)
+
+async def rs_create_devices(message,state,days):
+    state.update(step="devices",days=days,expires=time.monotonic()+600)
+    rows=[[InlineKeyboardButton(str(d),callback_data="rsp:dev:"+str(d)) for d in range(i,min(i+5,11))] for i in (1,6)]
+    rows.append([InlineKeyboardButton("↩ Cambiar duración",callback_data="rsp:create"),InlineKeyboardButton("Cancelar",callback_data="rsp:cancel")])
+    await message.reply_text("02 / 03 · DISPOSITIVOS\nVigencia: "+str(days)+" días\nSelecciona el límite de dispositivos.",reply_markup=InlineKeyboardMarkup(rows),protect_content=True)
 
 async def rs_premium_callback(update,context):
     q=update.callback_query
@@ -1760,6 +1789,44 @@ async def rs_premium_callback(update,context):
         await q.answer("Acceso restringido",show_alert=True)
         return
     action=q.data.split(":",1)[1]
+    if action.startswith(("days:","day:","dev:")) or action=="customday":
+        state=context.user_data.get("rs_premium",{})
+        expected="devices" if action.startswith("dev:") else "days"
+        if state.get("action")!="create" or state.get("step")!=expected or time.monotonic()>state.get("expires",0):
+            await q.answer("Abre Emitir licencia de nuevo.",show_alert=True)
+            return
+        if action=="customday":
+            state.update(step="customday",expires=time.monotonic()+600)
+            await q.answer()
+            await q.message.reply_text("Escribe solo la cantidad de días (1–3650).",reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("Cancelar",callback_data="rsp:cancel")]]))
+            return
+        try: n=int(action.split(":",1)[1])
+        except ValueError:
+            await q.answer("Opción inválida",show_alert=True)
+            return
+        if action.startswith("days:"):
+            if not 0<=n<=13:
+                await q.answer("Página inválida",show_alert=True)
+                return
+            await q.answer()
+            try:
+                await q.edit_message_reply_markup(reply_markup=rs_duration_keyboard(n))
+            except BadRequest:
+                pass
+        elif action.startswith("day:"):
+            if not 1<=n<=3650:
+                await q.answer("Duración inválida",show_alert=True)
+                return
+            await q.answer()
+            await rs_create_devices(q.message,state,n)
+        else:
+            if not 1<=n<=10:
+                await q.answer("Límite inválido",show_alert=True)
+                return
+            state.update(step="name",devices=n,expires=time.monotonic()+600)
+            await q.answer()
+            await q.message.reply_text("03 / 03 · NOMBRE\nVigencia: "+str(state["days"])+" días\nDispositivos: "+str(n)+"\nEscribe solamente el nombre de la licencia.",reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("Cancelar",callback_data="rsp:cancel")]]),protect_content=True)
+        return
     if action.startswith("ok:"):
         state=context.user_data.get("rs_premium",{})
         if state.get("nonce")!=action[3:] or time.monotonic()>state.get("expires",0):
@@ -1782,6 +1849,8 @@ async def rs_premium_callback(update,context):
         await q.message.reply_text("Operación cancelada.")
     elif action=="status":
         await rs_premium_scoped_call(update,context,"status",{"search":"","offset":0})
+    elif action=="create":
+        await rs_create_days(q.message,context)
     elif action in RS_PREMIUM_ACTIONS:
         context.user_data["rs_premium"]={"action":action,"expires":time.monotonic()+180}
         prompt={"create":"Escribe DÍAS DISPOSITIVOS NOMBRE. Ejemplo: 31 1 Cliente VIP.",
@@ -1806,12 +1875,27 @@ async def rs_premium_input(update,context,text):
     action=state["action"]
     try:
         if action=="create":
-            days,devices,label=text.split(maxsplit=2)
-            days,devices=int(days),int(devices)
-            if not 1<=days<=3650 or not 1<=devices<=10 or not 1<=len(label.strip())<=120:
-                raise ValueError()
-            payload={"duration_days":days,"max_devices":devices,"label":label.strip()}
-            target=label+" · "+str(days)+" días · "+str(devices)+" dispositivo(s)"
+            step=state.get("step")
+            if step=="customday":
+                days=int(text.strip())
+                if not 1<=days<=3650: raise ValueError()
+                await rs_create_devices(update.effective_message,state,days)
+                return True
+            if step=="days":
+                await update.effective_message.reply_text("Selecciona una duración con los botones, o pulsa Duración personalizada.")
+                return True
+            if step=="devices":
+                await update.effective_message.reply_text("Selecciona el límite de dispositivos con los botones.")
+                return True
+            if step!="name":
+                context.user_data.pop("rs_premium",None)
+                await update.effective_message.reply_text("Abre Emitir licencia de nuevo para usar el selector actualizado.")
+                return True
+            days,devices,label=state["days"],state["devices"],text.strip()
+            if not 1<=days<=3650 or not 1<=devices<=10 or not 1<=len(label)<=120: raise ValueError()
+            payload={"duration_days":days,"max_devices":devices,"label":label}
+            expiry=(datetime.now(timezone.utc)+timedelta(days=days)).strftime("%d/%m/%Y %H:%M UTC")
+            target="Nombre: "+label+"\nVigencia: "+str(days)+" días\nDispositivos: "+str(devices)+"\nInicio: al confirmar la emisión\nVencimiento estimado: "+expiry
         elif action=="list":
             payload={"search":"" if text=="*" else text,"offset":0}
         else:
