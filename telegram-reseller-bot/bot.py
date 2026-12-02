@@ -22,7 +22,7 @@ from zoneinfo import ZoneInfo
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, InputMediaPhoto, InputMediaVideo, KeyboardButton, MessageEntity, ReplyKeyboardMarkup, Update, WebAppInfo
 from telegram.constants import ParseMode
-from telegram.error import BadRequest
+from telegram.error import BadRequest, RetryAfter
 from telegram.ext import Application, ApplicationBuilder, CallbackQueryHandler, CommandHandler, ContextTypes, MessageHandler, filters
 
 from config import load_settings
@@ -3360,9 +3360,15 @@ async def cancel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 
 async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
-    log.exception("Error procesando actualización", exc_info=context.error)
+    if isinstance(context.error, RetryAfter):
+        log.warning("Telegram limitó la respuesta; se evita enviar otro mensaje de error")
+        return
+    log.error("Error procesando actualización", exc_info=context.error)
     if isinstance(update, Update) and update.effective_message:
-        await update.effective_message.reply_text("⚠️ Ocurrió un error. Intenta nuevamente.")
+        try:
+            await update.effective_message.reply_text("⚠️ Ocurrió un error. Intenta nuevamente.")
+        except Exception:
+            log.warning("No se pudo enviar aviso de error", exc_info=True)
 
 
 def build_application(token: str, panel_name: str) -> Application:
@@ -3524,6 +3530,7 @@ async def run_bots() -> None:
                         secret_token=secrets[path],
                         allowed_updates=Update.ALL_TYPES,
                         drop_pending_updates=False,
+                        max_connections=8,
                     )
                     break
                 except Exception:
