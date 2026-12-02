@@ -1678,7 +1678,10 @@ def rs_reserve(uid,payload):
         old=con.execute("SELECT * FROM rs_premium_orders WHERE ref=? AND user_id=?",(ref,uid)).fetchone()
         if old: return dict(old)
         user=con.execute("SELECT * FROM users WHERE telegram_id=?",(uid,)).fetchone()
-        if not user or not rs_mini2(user) or (user["role"]!="admin" and user["access_scope"]=="certificates"):
+        role=user["role"] if user else ""
+        permission_key=("rs_mini2_owner_test:" if role=="admin" else "rs_mini2:")+str(uid)
+        permission=con.execute("SELECT value FROM private_settings WHERE key=?",(permission_key,)).fetchone()
+        if not user or role not in ("admin","reseller") or (role=="admin" and uid not in settings.admin_ids) or not permission or permission["value"]!="1" or (role!="admin" and user["access_scope"]=="certificates"):
             raise RSPremiumError("Tu cuenta no tiene acceso a estas compras.")
         price=rs_price_in(con,uid,payload["duration_days"])
         if not price or price["id"]!=payload["product_id"] or price["price"]!=payload["quoted_price"]:
@@ -1837,15 +1840,24 @@ async def rs_premium_call(message, action, payload):
         log.warning("RS Premium: operación no confirmada")
         await message.reply_text("⚠️ Resultado no confirmado. No repitas sin comprobar el panel.")
 
-def rs_duration_keyboard(page=0):
+def rs_duration_keyboard(page=0,uid=None):
+    prices={}
+    if uid is not None:
+        with db.connect() as con:
+            for row in con.execute("""SELECT p.duration_days,COALESCE(r.price_cents,p.price_cents) AS price FROM products p JOIN private_settings s ON s.key=\'rs_premium_product:\'||p.duration_days AND s.value=CAST(p.id AS TEXT) LEFT JOIN reseller_prices r ON r.product_id=p.id AND r.user_id=? LEFT JOIN reseller_product_access a ON a.product_id=p.id AND a.user_id=? WHERE p.active=1 AND COALESCE(a.allowed,1)=1""",(uid,uid)):
+                prices[row["duration_days"]]=row
+    def label(d):
+        if uid is None: return str(d)+"d"
+        price=prices.get(d)
+        return str(d)+"d · "+(money(price["price"]) if price else "—")
     presets=[1,3,5,7,10,15,20,25,30,31,45,60,90,120,180,365,730,1095]
     if page==0:
-        rows=[[InlineKeyboardButton(str(d)+" días",callback_data="rsp:day:"+str(d)) for d in presets[i:i+3]] for i in range(0,len(presets),3)]
+        rows=[[InlineKeyboardButton(label(d),callback_data="rsp:day:"+str(d)) for d in presets[i:i+3]] for i in range(0,len(presets),3)]
         rows.append([InlineKeyboardButton("📅 Todos los días (1–366)",callback_data="rsp:days:1")])
     else:
         page=max(1,min(13,page))
         days=list(range((page-1)*30+1,min(page*30,366)+1))
-        rows=[[InlineKeyboardButton(str(d),callback_data="rsp:day:"+str(d)) for d in days[i:i+5]] for i in range(0,len(days),5)]
+        rows=[[InlineKeyboardButton(label(d),callback_data="rsp:day:"+str(d)) for d in days[i:i+3]] for i in range(0,len(days),3)]
         nav=[]
         if page>1: nav.append(InlineKeyboardButton("‹ Anterior",callback_data="rsp:days:"+str(page-1)))
         if page<13: nav.append(InlineKeyboardButton("Siguiente ›",callback_data="rsp:days:"+str(page+1)))
@@ -1855,9 +1867,11 @@ def rs_duration_keyboard(page=0):
     rows.append([InlineKeyboardButton("Cancelar",callback_data="rsp:cancel")])
     return InlineKeyboardMarkup(rows)
 
-async def rs_create_days(message,context):
+async def rs_create_days(update,context):
+    message=update.effective_message
+    uid=None if rs_premium_global(update,context) else update.effective_user.id
     context.user_data["rs_premium"]={"action":"create","step":"days","expires":time.monotonic()+600}
-    await message.reply_text("💎 RS EXTERNAL IOS • EMISIÓN\n━━━━━━━━━━━━━━━━━━\n01 / 03 · VIGENCIA\nSelecciona la cantidad de días. El plazo empieza al confirmar la emisión.\nTambién puedes elegir cualquier día del año o una duración personalizada.",reply_markup=rs_duration_keyboard(),protect_content=True)
+    await message.reply_text("💎 RS EXTERNAL IOS • EMISIÓN\n━━━━━━━━━━━━━━━━━━\n01 / 03 · VIGENCIA\nSelecciona la cantidad de días. El plazo empieza al confirmar la emisión.\nTambién puedes elegir cualquier día del año o una duración personalizada.",reply_markup=rs_duration_keyboard(uid=uid),protect_content=True)
 
 async def rs_create_devices(message,state,days):
     state.update(step="devices",days=days,expires=time.monotonic()+600)
@@ -1947,12 +1961,15 @@ async def rs_premium_callback(update,context):
                 return
             await q.answer()
             try:
-                await q.edit_message_reply_markup(reply_markup=rs_duration_keyboard(n))
+                await q.edit_message_reply_markup(reply_markup=rs_duration_keyboard(n,None if rs_premium_global(update,context) else update.effective_user.id))
             except BadRequest:
                 pass
         elif action.startswith("day:"):
             if not 1<=n<=3650:
                 await q.answer("Duración inválida",show_alert=True)
+                return
+            if not rs_premium_global(update,context) and not rs_price(update.effective_user.id,n):
+                await q.answer("Sin tarifa asignada para esta duración.",show_alert=True)
                 return
             await q.answer()
             await rs_create_devices(q.message,state,n)
@@ -1987,7 +2004,7 @@ async def rs_premium_callback(update,context):
     elif action=="status":
         await rs_premium_scoped_call(update,context,"status",{"search":"","offset":0})
     elif action=="create":
-        await rs_create_days(q.message,context)
+        await rs_create_days(update,context)
     elif action in RS_PREMIUM_ACTIONS:
         context.user_data["rs_premium"]={"action":action,"expires":time.monotonic()+180}
         prompt={"create":"Escribe DÍAS DISPOSITIVOS NOMBRE. Ejemplo: 31 1 Cliente VIP.",
@@ -2016,6 +2033,9 @@ async def rs_premium_input(update,context,text):
             if step=="customday":
                 days=int(text.strip())
                 if not 1<=days<=3650: raise ValueError()
+                if not rs_premium_global(update,context) and not rs_price(update.effective_user.id,days):
+                    await update.effective_message.reply_text("Duración sin tarifa asignada. Elige otra.")
+                    return True
                 await rs_create_devices(update.effective_message,state,days)
                 return True
             if step=="days":
