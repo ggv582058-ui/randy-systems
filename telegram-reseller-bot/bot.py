@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import hmac
+import threading
 import html
 import io
 import json
@@ -18,7 +20,7 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from functools import lru_cache
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import parse_qsl, urlparse, urlsplit
 from zoneinfo import ZoneInfo
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, InputMediaPhoto, InputMediaVideo, KeyboardButton, MessageEntity, ReplyKeyboardMarkup, Update, WebAppInfo
@@ -29,7 +31,7 @@ from telegram.ext import Application, ApplicationBuilder, CallbackQueryHandler, 
 from config import load_settings
 from chungchi_api import ChungChiClient, ChungChiError
 from database import Database, InsufficientBalance, NotApproved, NotFound, OutOfStock, ProductRestricted, StoreError
-from health import HealthHandler, start_health_server
+from health import BotHTTPServer, HealthHandler
 from zentry_api import ZentryClient, ZentryError
 from admin_records import AdminRecords
 from external_keys import ExternalKeys
@@ -864,7 +866,7 @@ def product_buttons(prefix: str, active_only: bool = True, user_id: int | None =
     for p in products:
         price = p["effective_price_cents"] if user_id else p["price_cents"]
         rows.append([InlineKeyboardButton(
-            f"{p['name']} · {money(price)} · Stock {p['stock']}",
+            (f"{p['duration_days']}d · {money(price)} · {p['name']} · Stock {p['stock']}" if prefix == "buy" else f"{p['name']} · {money(price)} · Stock {p['stock']}"),
             callback_data=f"{prefix}:{p['id']}",
             icon_custom_emoji_id=p["custom_emoji_id"] if prefix == "buy" and custom_icons and p["custom_emoji_id"] else None,
         )])
@@ -872,17 +874,25 @@ def product_buttons(prefix: str, active_only: bool = True, user_id: int | None =
 
 
 async def show_buy(update: Update) -> None:
+    user = current_user(update)
+    if user["role"] not in ("reseller", "admin") or not scope_allows(user, "products"):
+        await update.effective_message.reply_text("🔒 Acceso no autorizado.")
+        return
+    base = os.getenv("RENDER_EXTERNAL_URL", os.getenv("WEBHOOK_BASE_URL", "")).rstrip("/")
+    native = product_buttons("buy", user_id=update.effective_user.id)
+    rows = list(native.inline_keyboard)
+    if base.startswith("https://") and update.effective_chat.type == "private":
+        rows.insert(0, [InlineKeyboardButton("💎 Abrir catálogo premium", web_app=WebAppInfo(base + "/catalog"), style="primary")])
     try:
         await update.effective_message.reply_text(
-            "🛒 <b>Selecciona un producto</b>",
-            reply_markup=product_buttons("buy", user_id=update.effective_user.id),
-            parse_mode=ParseMode.HTML,
+            "💎 <b>RS SYSTEMS · CATÁLOGO</b>\n━━━━━━━━━━━━━━━━━━\n"
+            "Selecciona un producto. Consulta su duración, precio y disponibilidad.\n\n"
+            "Abre el catálogo premium o elige una licencia directamente.",
+            reply_markup=InlineKeyboardMarkup(rows), parse_mode=ParseMode.HTML,
         )
-    except BadRequest as exc:
-        if "emoji" not in str(exc).lower() and "button" not in str(exc).lower():
-            raise
+    except BadRequest:
         await update.effective_message.reply_text(
-            "🛒 <b>Selecciona un producto</b>",
+            "🛒 <b>Selecciona un producto · duración y precio</b>",
             reply_markup=product_buttons("buy", user_id=update.effective_user.id, custom_icons=False),
             parse_mode=ParseMode.HTML,
         )
@@ -4243,6 +4253,149 @@ async def daily_announcement_loop(bot, stop_event: asyncio.Event) -> None:
             await asyncio.wait_for(stop_event.wait(), timeout=30)
         except asyncio.TimeoutError:
             pass
+
+
+
+# The catalog only reads reseller-visible metadata. Payments remain in Telegram.
+CATALOG_PAGE = """<!doctype html>
+<html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="color-scheme" content="dark"><title>RS SYSTEMS | Catálogo</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+*{box-sizing:border-box}html{color-scheme:dark;background:#050817}body{margin:0;color:#f4f7ff;font:15px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;min-height:100vh;background:radial-gradient(ellipse at 0 5%,#20437a66,transparent 48%),radial-gradient(ellipse at 100% 75%,#3d2c8044,transparent 45%),#050817}main{max-width:620px;margin:auto;padding:24px 16px calc(28px + env(safe-area-inset-bottom))}.brand{display:flex;justify-content:space-between;align-items:center;color:#accaff;font-size:11px;font-weight:800;letter-spacing:2px;margin:0 3px 22px}.brand span{color:#83baff;border:1px solid #508dca55;padding:7px;border-radius:9px;letter-spacing:1px}.hero,.product{position:relative;overflow:hidden;border:1px solid #6278bc75;background:linear-gradient(140deg,#1b2848de,#0d1024ed 62%,#25204caa);box-shadow:inset 0 1px 0 #ffffff18,0 13px 35px #0006;border-radius:23px}.hero{padding:24px 20px;margin-bottom:18px;display:flex;align-items:center;gap:14px}.hero:after{content:"";position:absolute;right:-25%;top:-85%;width:68%;height:150%;border:1px solid #647bff66;border-radius:50%;box-shadow:0 0 30px #6f5cff55;pointer-events:none}.symbol{display:grid;place-items:center;flex:0 0 54px;height:54px;border-radius:17px;color:#b4d8ff;background:linear-gradient(145deg,#344b8b,#151b3d);border:1px solid #749bff88;box-shadow:inset 0 0 15px #6986ff40,0 4px 18px #244fff33;font-size:27px}.hero h1{font-size:23px;line-height:1.1;margin:0 0 6px;letter-spacing:-.6px}.hero p{font-size:11px;color:#a1b4dc;margin:0;letter-spacing:.4px}.product{margin:12px 0;padding:18px;border-color:#477dbb80;transition:transform .18s,box-shadow .18s}.product:nth-child(even){border-color:#7765cc90}.top{display:flex;gap:12px;align-items:center}.top .symbol{flex-basis:49px;height:49px}.info{flex:1;min-width:0}.info h2{font-size:17px;line-height:1.3;margin:0 0 5px;overflow-wrap:anywhere}.info small{color:#a6b9e0;font-size:11px}.price{font-size:20px;font-weight:850;white-space:nowrap;color:#f2f7ff;letter-spacing:-.4px}.details{display:flex;gap:8px;flex-wrap:wrap;margin:16px 0}.pill{padding:8px 11px;border-radius:11px;border:1px solid #6685df66;background:#252b536b;font-size:13px;color:#dceaff;font-weight:650}.pill.days{background:linear-gradient(125deg,#2f4c9f,#49328a);border-color:#8b83ff9e}.buy{border:1px solid #8caaff8c;border-radius:13px;background:linear-gradient(110deg,#275cca,#6452c4);color:white;padding:13px;width:100%;font:750 14px inherit;font-weight:750;cursor:pointer;box-shadow:inset 0 1px 0 #fff3,0 5px 20px #476dff26}.buy:active{transform:scale(.98)}.buy:disabled{opacity:.4;cursor:default}.note{color:#99accd;font-size:12px;line-height:1.6;text-align:center;margin:20px 0}.status{color:#aabde6;text-align:center;font-size:13px;line-height:1.6}.refresh{background:transparent;border:1px solid #5376a9;color:#bad4ff;border-radius:10px;padding:10px;cursor:pointer}.refresh:disabled{opacity:.5}.rowhead{display:flex;align-items:center;justify-content:space-between;font-size:12px;letter-spacing:1px;color:#b8c9ec;margin:18px 3px 6px}.sr{position:absolute;clip:rect(0,0,0,0);width:1px;height:1px;overflow:hidden}@media(max-width:360px){.price{font-size:17px}.info h2{font-size:15px}.product{padding:14px}.top{gap:8px}.top .symbol{flex-basis:42px;height:42px}}@media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}button:focus-visible{outline:2px solid #bbd9ff;outline-offset:3px}
+</style></head><body><main>
+<div class="brand">RS SYSTEMS <span>PRIVATE STORE</span></div>
+<div class="hero"><div class="symbol" aria-hidden="true">🛒</div><div><h1>Selecciona un producto</h1><p>ELIGE LA KEY QUE NECESITAS</p></div></div>
+<div class="rowhead"><b>LICENCIAS DISPONIBLES</b><button class="refresh" id="refresh">Actualizar</button></div>
+<div id="status" class="status" role="status">Cargando catálogo seguro…</div><section id="products" aria-label="Productos"></section>
+<p class="note">Precio personalizado por socio · Duración real · Stock actualizado<br>La compra se confirma de forma segura en Telegram.</p>
+</main><script>
+"use strict";
+const tg=window.Telegram && window.Telegram.WebApp;
+const status=document.getElementById("status"),list=document.getElementById("products"),refresh=document.getElementById("refresh");
+let busy=false;
+if(tg){tg.ready();tg.expand();}
+function node(tag,cls,value){const n=document.createElement(tag);if(cls)n.className=cls;if(value!==undefined)n.textContent=value;return n;}
+function dollars(cents){return "$"+(cents/100).toFixed(2);}
+async function call(path,data){const r=await fetch(path,{method:"POST",headers:{"Content-Type":"application/json"},cache:"no-store",body:JSON.stringify(Object.assign({init_data:tg.initData},data))});if(!r.ok)throw new Error(r.status===403?"Abre el catálogo desde tu bot con una cuenta autorizada.":r.status===409?"El producto ya no está disponible. Actualiza el catálogo.":"No se pudo completar la solicitud. Intenta nuevamente.");return r.json();}
+async function select(product,button){if(busy)return;busy=true;button.disabled=true;refresh.disabled=true;status.textContent="Preparando confirmación en Telegram…";try{await call("/catalog/select",{product_id:product.id});status.textContent="Confirma tu compra en el chat.";tg.close();}catch(e){status.textContent=e.message;busy=false;button.disabled=false;refresh.disabled=false;}}
+function render(products){list.replaceChildren();for(const p of products){const card=node("article","product");const top=node("div","top");top.append(node("div","symbol",/ios/i.test(p.name)?"":"◉"));const info=node("div","info");info.append(node("h2","",p.name),node("small","","Licencia digital"));top.append(info,node("div","price",dollars(p.price_cents)));const details=node("div","details");details.append(node("span","pill days","▦ "+p.duration_days+" días"),node("span","pill","Stock: "+p.stock));const b=node("button","buy",p.stock>0?"Seleccionar licencia  →":"Agotado");b.type="button";b.disabled=p.stock<1;b.addEventListener("click",()=>select(p,b));card.append(top,details,b);list.append(card);}}
+async function load(){if(busy)return;busy=true;refresh.disabled=true;status.textContent="Actualizando catálogo…";try{if(!tg||!tg.initData)throw new Error("Abre esta Mini App desde el bot de Telegram.");const d=await call("/catalog/api",{});render(d.products);status.textContent=d.products.length?"":"No hay productos disponibles para tu cuenta.";}catch(e){list.replaceChildren();status.textContent=e.message;}finally{busy=false;refresh.disabled=false;}}
+refresh.addEventListener("click",load);load();
+</script></body></html>"""
+
+
+def catalog_user(init_data: str):
+    if not isinstance(init_data, str) or not init_data or len(init_data) > 12000:
+        return None
+    try:
+        pairs = parse_qsl(init_data, keep_blank_values=True, strict_parsing=True)
+        fields = dict(pairs)
+        if len(fields) != len(pairs):
+            return None
+        supplied = fields.pop("hash")
+        check = "\n".join(f"{key}={fields[key]}" for key in sorted(fields))
+        secret = hmac.new(b"WebAppData", settings.bot_token.encode(), hashlib.sha256).digest()
+        expected = hmac.new(secret, check.encode(), hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(expected, supplied):
+            return None
+        age = time.time() - int(fields["auth_date"])
+        if age < -60 or age > 3600:
+            return None
+        uid = json.loads(fields["user"])["id"]
+        if type(uid) is not int:
+            return None
+        user = db.user(uid)
+        if not user or user["role"] not in ("reseller", "admin") or not scope_allows(user, "products"):
+            return None
+        return uid
+    except (ValueError, TypeError, KeyError, AttributeError):
+        return None
+
+
+async def catalog_send_offer(bot, uid, product_id):
+    p = db.product_for_user(product_id, uid)
+    if not p or not p["active"] or not p["allowed"] or p["stock"] < 1:
+        return False
+    buttons = InlineKeyboardMarkup([
+        [emoji_button("✅ Confirmar compra", "confirm_purchase", callback_data=f"confirm:{product_id}", style="success")],
+        [InlineKeyboardButton("❌ Cancelar", callback_data="cancel", style="danger")],
+    ])
+    caption = (
+        "💎 <b>RS SYSTEMS · LICENCIA PREMIUM</b>\n\n"
+        f"📦 <b>{html.escape(p['name'])}</b>\n"
+        f"💵 Precio socio: <b>{money(p['effective_price_cents'])}</b>\n"
+        f"⏳ Duración: <b>{p['duration_days']} días</b>\n"
+        f"🔑 Stock disponible: <b>{p['stock']}</b>\n\n"
+        "¿Confirmar compra de una key?"
+    )
+    await bot.send_message(uid, caption, parse_mode=ParseMode.HTML, reply_markup=buttons)
+    return True
+
+
+class CatalogHealthHandler(HealthHandler):
+    def _catalog_response(self, status, value, content_type="application/json; charset=utf-8"):
+        body = value.encode("utf-8") if isinstance(value, str) else json.dumps(value, ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        if urlsplit(self.path).path == "/catalog":
+            self._catalog_response(200, CATALOG_PAGE, "text/html; charset=utf-8")
+            return
+        super().do_GET()
+
+    def do_POST(self):
+        path = urlsplit(self.path).path
+        if path not in ("/catalog/api", "/catalog/select"):
+            super().do_POST()
+            return
+        try:
+            size = int(self.headers.get("Content-Length", "0"))
+            if not 0 < size <= 16000:
+                self._catalog_response(400, {"error": "bad_request"})
+                return
+            payload = json.loads(self.rfile.read(size))
+            if not isinstance(payload, dict):
+                raise ValueError("payload")
+            uid = catalog_user(payload.get("init_data"))
+            if uid is None:
+                self._catalog_response(403, {"error": "unauthorized"})
+                return
+            if path == "/catalog/api":
+                products = [{"id": int(p["id"]), "name": p["name"], "price_cents": int(p["effective_price_cents"]),
+                             "duration_days": int(p["duration_days"]), "stock": int(p["stock"])}
+                            for p in db.products_for_user(uid)]
+                self._catalog_response(200, {"products": products})
+                return
+            product_id = payload.get("product_id")
+            if type(product_id) is not int or product_id <= 0:
+                raise ValueError("product_id")
+            app = self.server.applications.get("/telegram/reseller")
+            if not app:
+                self._catalog_response(503, {"error": "not_ready"})
+                return
+            future = asyncio.run_coroutine_threadsafe(catalog_send_offer(app.bot, uid, product_id), self.server.event_loop)
+            result = future.result(timeout=15)
+            self._catalog_response(200 if result else 409, {"ok": bool(result)})
+        except (ValueError, UnicodeError):
+            self._catalog_response(400, {"error": "bad_request"})
+        except Exception as exc:
+            log.warning("Catalog request failed: %s", type(exc).__name__)
+            self._catalog_response(503, {"error": "temporarily_unavailable"})
+
+
+def start_health_server(event_loop):
+    port = int(os.getenv("PORT", "10000"))
+    server = BotHTTPServer(("0.0.0.0", port), CatalogHealthHandler, event_loop)
+    threading.Thread(target=server.serve_forever, name="health-server", daemon=True).start()
+    return server
 
 
 async def run_bots() -> None:
