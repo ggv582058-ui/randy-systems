@@ -1641,7 +1641,7 @@ async def rs_premium_scoped_call(update,context,action,payload):
             await update.effective_message.reply_text("🔒 Acceso revocado.")
             return
         payload={**payload,"delegated_owner":scope}
-    await rs_premium_scoped_call(update,context,action,payload)
+    await rs_premium_call(update.effective_message,action,payload)
 
 
 def rs_premium_summary(row):
@@ -1792,7 +1792,7 @@ async def rs_premium_input(update,context,text):
         return True
     if action in ("list","info"):
         context.user_data.pop("rs_premium",None)
-        await rs_premium_call(update.effective_message,action,payload)
+        await rs_premium_scoped_call(update,context,action,payload)
         return True
     nonce=secrets.token_hex(8)
     context.user_data["rs_premium"]={"action":action,"payload":payload,"nonce":nonce,"expires":time.monotonic()+120}
