@@ -1275,6 +1275,8 @@ async def deliver_certificate(bot, order) -> None:
         )
         db.mark_certificate_delivered(order["id"])
         _delivery_retry_after.pop(order_id, None)
+        _delivery_notice_sent.discard(order_id)
+        _wait_status_updated.pop(order_id, None)
     except Exception as exc:
         log.warning("No se pudo enviar el ZIP del certificado %s: %s", order["id"], exc)
         _delivery_retry_after[order_id] = time.monotonic() + 90
