@@ -1059,7 +1059,7 @@ def safe_certificate_name(value: str) -> str:
 
 
 def certificate_price_cents(uid):
-    raw = db.private_setting(f"certificate_price:{uid}")
+    raw = db.private_setting(f"certificate_special_price:{uid}") or db.private_setting(f"certificate_price:{uid}")
     try:
         amount = int(raw)
         if 1 <= amount <= 1000000:
@@ -1083,20 +1083,23 @@ async def certificate_price_command(update, context):
             raise ValueError()
         if len(args) == 2:
             if args[1].lower() == "default":
+                db.set_private_setting(f"certificate_special_price:{uid}", "")
                 db.set_private_setting(f"certificate_price:{uid}", "")
             else:
                 value = Decimal(args[1].replace(",", "."))
                 if not value.is_finite() or not Decimal("0.01") <= value <= Decimal("10000") or value != value.quantize(Decimal("0.01")):
                     raise ValueError()
-                db.set_private_setting(f"certificate_price:{uid}", str(int(value * 100)))
+                db.set_private_setting(f"certificate_special_price:{uid}", str(int(value * 100)))
+                db.set_private_setting(f"certificate_price:{uid}", "")
         await update.effective_message.reply_text(f"✅ Certificados · socio {uid} · precio efectivo {money(certificate_price_cents(uid))}")
     except (ValueError, InvalidOperation, TypeError):
         await update.effective_message.reply_text("Uso: /certprice ID 2.75 | /certprice ID default | /certprice ID")
 
 
-def certificate_purchase_buttons(price):
+def certificate_purchase_buttons(price=None):
+    callback = f"cert:confirm:{price}" if price is not None else "cert:confirm"
     return InlineKeyboardMarkup([
-        [InlineKeyboardButton("✅ Comprar certificado", callback_data=f"cert:confirm:{price}", style="success")],
+        [InlineKeyboardButton("✅ Comprar certificado", callback_data=callback, style="success")],
         [InlineKeyboardButton("❌ Cancelar", callback_data="cancel", style="danger")],
     ])
 
