@@ -1058,9 +1058,45 @@ def safe_certificate_name(value: str) -> str:
     return clean[:40]
 
 
-def certificate_purchase_buttons():
+def certificate_price_cents(uid):
+    raw = db.private_setting(f"certificate_price:{uid}")
+    try:
+        amount = int(raw)
+        if 1 <= amount <= 1000000:
+            return amount
+    except (ValueError, TypeError):
+        pass
+    return int(settings.chungchi_sell_price_cents)
+
+
+async def certificate_price_command(update, context):
+    if context.bot_data.get("panel") != "admin" or not is_admin(update.effective_user.id):
+        await update.effective_message.reply_text("🔒 Solo administrador.")
+        return
+    args = context.args or []
+    try:
+        if len(args) not in (1, 2):
+            raise ValueError()
+        uid = int(args[0])
+        row = db.user(uid)
+        if not row or row["role"] not in ("reseller", "admin"):
+            raise ValueError()
+        if len(args) == 2:
+            if args[1].lower() == "default":
+                db.set_private_setting(f"certificate_price:{uid}", "")
+            else:
+                value = Decimal(args[1].replace(",", "."))
+                if not value.is_finite() or not Decimal("0.01") <= value <= Decimal("10000") or value != value.quantize(Decimal("0.01")):
+                    raise ValueError()
+                db.set_private_setting(f"certificate_price:{uid}", str(int(value * 100)))
+        await update.effective_message.reply_text(f"✅ Certificados · socio {uid} · precio efectivo {money(certificate_price_cents(uid))}")
+    except (ValueError, InvalidOperation, TypeError):
+        await update.effective_message.reply_text("Uso: /certprice ID 2.75 | /certprice ID default | /certprice ID")
+
+
+def certificate_purchase_buttons(price):
     return InlineKeyboardMarkup([
-        [InlineKeyboardButton("✅ Comprar certificado", callback_data="cert:confirm", style="success")],
+        [InlineKeyboardButton("✅ Comprar certificado", callback_data=f"cert:confirm:{price}", style="success")],
         [InlineKeyboardButton("❌ Cancelar", callback_data="cancel", style="danger")],
     ])
 
@@ -1107,8 +1143,8 @@ async def show_certificate_offer(update: Update) -> None:
     if validity.strip().lower() == "valid for 12 months":
         validity = "12 meses"
     await update.effective_message.reply_text(
-        certificate_purchase_caption(settings.chungchi_sell_price_cents, validity),
-        reply_markup=certificate_purchase_buttons(),
+        certificate_purchase_caption(price := certificate_price_cents(update.effective_user.id), validity),
+        reply_markup=certificate_purchase_buttons(price),
         parse_mode=ParseMode.HTML,
     )
 
@@ -3274,9 +3310,15 @@ async def callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             await show_account(update)
         return
 
-    if data == "cert:confirm":
+    if data == "cert:confirm" or data.startswith("cert:confirm:"):
         if admin_panel or user["role"] not in ("reseller", "admin") or not scope_allows(user, "certificates"):
             await query.answer("Acceso no autorizado", show_alert=True)
+            return
+        price = certificate_price_cents(query.from_user.id)
+        if data != f"cert:confirm:{price}":
+            await query.answer("Precio actualizado; confirma de nuevo.", show_alert=True)
+            await query.edit_message_reply_markup(reply_markup=None)
+            await query.message.reply_text(certificate_purchase_caption(price, "12 meses"), reply_markup=certificate_purchase_buttons(price), parse_mode=ParseMode.HTML)
             return
         await query.answer("Verificando disponibilidad…")
         try:
@@ -3290,7 +3332,10 @@ async def callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                 f"{query.from_user.id}:{query.message.chat_id}:{query.message.message_id}:{settings.bot_token}".encode()
             ).hexdigest().upper()
             key_code = f"CERT-{digest[:4]}-{digest[4:8]}-{digest[8:12]}"
-            issued = db.buy_certificate_key(query.from_user.id, key_code, settings.chungchi_sell_price_cents)
+            if certificate_price_cents(query.from_user.id) != price:
+                await query.message.reply_text("La tarifa cambió. Abre una nueva oferta; no se descontó saldo.")
+                return
+            issued = db.buy_certificate_key(query.from_user.id, key_code, price)
         except sqlite3.IntegrityError:
             await query.answer("Esta compra ya fue procesada", show_alert=True)
             return
@@ -4164,6 +4209,7 @@ def build_application(token: str, panel_name: str) -> Application:
     app.add_handler(CommandHandler("keyinfo", key_info_command))
     app.add_handler(CommandHandler("rspremium", rs_premium_menu))
     app.add_handler(CommandHandler("rspprice", rs_price_config))
+    app.add_handler(CommandHandler("certprice", certificate_price_command))
     app.add_handler(CommandHandler("miniadmin2test", rs_mini2_test_on))
     app.add_handler(CommandHandler("miniadmin2off", rs_mini2_test_off))
     app.add_handler(CallbackQueryHandler(callback))
@@ -4284,13 +4330,14 @@ main{position:relative}.brand strong{color:var(--shine)}.brand small,.private,.e
 .theme-panel{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:13px 0 3px;padding:11px 12px;border:1px solid rgba(var(--rgb),.24);border-radius:15px;background:#0d1420}.theme-label{min-width:0}.theme-label b{display:block;font-size:11px;color:var(--shine);letter-spacing:.5px}.theme-label small{display:block;font-size:10px;color:#9bb1d0;margin-top:3px}.swatches{display:flex;gap:7px}.swatch{width:27px;height:32px;border:0;padding:0;background:transparent;display:grid;place-items:center;border-radius:8px}.swatch:before{content:"";width:18px;height:18px;background:var(--sw);border-radius:50%;box-shadow:0 0 8px var(--sw)}.swatch[aria-pressed="true"]{outline:1px solid var(--accent);background:rgba(var(--rgb),.12)}.swatch[data-color="blue"]{--sw:#55b9ff}.swatch[data-color="ruby"]{--sw:#ff5d72}.swatch[data-color="gold"]{--sw:#eab75f}.swatch[data-color="violet"]{--sw:#b79bff}.swatch[data-color="emerald"]{--sw:#49d8bd}
 .product{border-color:rgba(var(--rgb),.52);background:linear-gradient(145deg,rgba(var(--rgb),.13),#0b1220 55%,#080e19);box-shadow:inset 0 1px 0 rgba(var(--rgb),.22),0 10px 24px #0005}.product:before{background:linear-gradient(90deg,transparent,var(--accent),transparent)}.product .symbol{position:relative;overflow:hidden;width:72px;height:72px;flex-basis:72px;background:#0a1019;border-color:rgba(var(--rgb),.6);box-shadow:0 0 16px rgba(var(--rgb),.16)}.symbol img{width:100%;height:100%;object-fit:cover}.product .symbol:after{content:"";position:absolute;inset:0;box-shadow:inset 0 0 12px #0007;pointer-events:none;border-radius:inherit}.tagline,.name small{color:var(--accent)}.metric{border-color:rgba(var(--rgb),.22)}.metric:first-child{background:linear-gradient(145deg,rgba(var(--rgb),.24),#101826);border-color:rgba(var(--rgb),.62)}.metric:first-child strong{color:var(--shine)}.buy{background:linear-gradient(110deg,var(--deep),#182439);border-color:var(--accent);box-shadow:inset 0 1px 0 rgba(var(--rgb),.4),0 5px 20px rgba(var(--rgb),.12);color:var(--shine)}.buy span:last-child{color:var(--accent)}.refresh,select{border-color:rgba(var(--rgb),.34);color:var(--shine)}.steps b,.foot{color:var(--accent)}.foot{letter-spacing:1px}.divider-accent{width:50%;height:1px;margin:14px auto;background:linear-gradient(90deg,transparent,var(--accent),transparent)}@media(max-width:350px){.theme-panel{padding:9px 7px}.swatches{gap:4px}.swatch{width:24px}.product .symbol{width:60px;height:60px;flex-basis:60px}.hero h1{font-size:25px}}@media(prefers-reduced-motion:reduce){.hero-art:before{animation:none}}
 /* RS certificate storefront: gold accents, real prices, existing checkout. */
+.hero{background-image:linear-gradient(0deg,#050a16 3%,#081325d9 48%,#08132528 100%),var(--rs-art,none)!important;background-size:cover!important;background-position:center 38%!important}.hero .hero-art{background:#081323;box-shadow:0 0 30px #efb44555}.hero .eyebrow{color:#f7ce83}.hero .divider-accent{background:linear-gradient(90deg,transparent,#f4c16b,transparent)}
 .hero{background:radial-gradient(ellipse at 80% 15%,#b7793026,transparent 56%),linear-gradient(145deg,#102a50,#060b16 68%);border-color:#c6a15c8c}.hero-art{width:130px;height:130px;border-color:#d9b46580}.hero-art:before{border-top-color:#ffd477;border-right-color:#57baff}.hero h1{color:#fff1cf;font-family:inherit;font-weight:900;letter-spacing:1px}.rs-tabs{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:16px 0}.rs-tabs button{min-width:0;min-height:74px;padding:10px 5px;border-radius:15px;border:1px solid #65afff70;background:linear-gradient(145deg,#19375d,#08101e);color:#eaf5ff;font-size:11px;font-weight:750;box-shadow:inset 0 1px #ffffff30}.rs-tabs button span{display:block;font-size:25px;margin-bottom:5px}.rs-tabs button[aria-pressed=true]{background:linear-gradient(145deg,#533814,#191927);border-color:#ffd175;box-shadow:0 0 14px #ecac4333;color:#ffe3a5}.cert-card{position:relative;padding:19px;border:1px solid #d9ab5c99;border-radius:22px;background:radial-gradient(ellipse at 100% 0,#1569ba42,transparent 58%),linear-gradient(145deg,#111e35,#080d18);box-shadow:inset 0 1px #ffffff26,0 12px 28px #0006}.cert-card h2{margin:9px 0;font-size:23px;letter-spacing:-.5px}.cert-card p{color:#b4c9e3;line-height:1.6;font-size:13px}.cert-bullets{line-height:1.9;color:#e2ecf9;font-size:13px}.cert-price{padding:14px;border:1px solid #e7ba6477;border-radius:14px;background:#392b1870;margin:15px 0}.cert-price small{display:block;color:#e9cd90;font-size:11px}.cert-price strong{display:block;font-size:30px;color:#ffe1a0;margin-top:4px}.cert-gold{width:100%;min-height:46px;padding:12px;border:1px solid #ffe0a0;border-radius:13px;background:linear-gradient(115deg,#9b661b,#543311);color:#fff6d7;font-weight:800;box-shadow:inset 0 1px #ffe6b066,0 6px 22px #c68b212b}.cert-link{display:block;text-decoration:none;text-align:center;margin-top:9px;padding:13px;border:1px solid #6ab6ff70;border-radius:13px;background:#102846;color:#dbeeff;font-weight:700;font-size:13px}.cert-order{margin-top:10px;padding:13px;border:1px solid #73b3ff42;border-radius:15px;background:#0a1526}.cert-order strong{display:block;overflow-wrap:anywhere}.cert-order small{color:#a6bbd8}.cert-status{font-size:12px;color:#b7cce7;line-height:1.5;margin:12px 0}.cert-status:empty{display:none}.rs-tabs button[hidden],[hidden]{display:none!important}
 </style></head><body><main>
 <header class="brand"><div class="logo"><img src="data:image/webp;base64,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" alt="RS"></div><div><strong>RS SYSTEMS</strong><small>LICENSE DIVISION</small></div><span class="private">PRIVATE STORE</span></header>
 <section class="hero"><div class="hero-art"><img src="data:image/webp;base64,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" alt="Logo Randy Mod Store"></div><div class="eyebrow">CRYSTAL / ROBOTIC</div><h1>RS SYSTEMS</h1><div class="divider-accent"></div><p>PRIVATE LICENSE &amp; CERTIFICATE STORE</p><div class="steps"><b>01 Seleccionar</b><i></i><span>02 Confirmar</span><i></i><span>03 Recibir</span></div></section>
 <section class="theme-panel" aria-label="Personalizar color"><div class="theme-label"><b>ESTILO CRYSTAL</b><small id="theme-name">Azul zafiro</small></div><div class="swatches"><button type="button" class="swatch" data-color="blue" aria-label="Azul zafiro" aria-pressed="true"></button><button type="button" class="swatch" data-color="ruby" aria-label="Rojo rubí" aria-pressed="false"></button><button type="button" class="swatch" data-color="gold" aria-label="Oro" aria-pressed="false"></button><button type="button" class="swatch" data-color="violet" aria-label="Violeta" aria-pressed="false"></button><button type="button" class="swatch" data-color="emerald" aria-label="Esmeralda" aria-pressed="false"></button></div></section>
 <nav class="rs-tabs" aria-label="Tienda"><button type="button" id="tab-keys" aria-pressed="true"><span>◇</span>Keys / Licencias</button><button type="button" id="tab-cert" aria-pressed="false" hidden><span>♛</span>Certificados iOS</button><button type="button" id="tab-orders" aria-pressed="false" hidden><span>▣</span>Mis certificados</button></nav>
-<section id="cert-panel" hidden><article class="cert-card"><div class="eyebrow">RS SYSTEMS / PRIVATE CERTIFICATE</div><h2>Certificado iOS Premium</h2><p>Tu certificado, tus archivos, tu dispositivo.</p><div class="cert-bullets">✓ P12 + MobileProvision<br>✓ Validez: 12 meses<br>✓ Garantía de la tienda: 50 días<br>✓ Entrega privada en ZIP<br>✓ Acceso a instalación de GBox cuando esté firmado</div><div class="cert-price"><small>PRECIO DE TU CUENTA</small><strong id="cert-price">Consultando…</strong></div><button class="cert-gold" type="button" id="cert-buy" disabled>Comprar certificado</button><button class="cert-link" style="width:100%" type="button" id="cert-udid">Obtener mi UDID ↗</button><p>01 Compra · 02 Registra tu UDID y contraseña P12 · 03 Recibe tus archivos · 04 Prepara GBox desde el bot.</p><div id="cert-status" class="cert-status" role="status"></div></article></section>
+<section id="cert-panel" hidden><article class="cert-card"><div class="eyebrow">RS SYSTEMS / PRIVATE CERTIFICATE</div><h2>Certificado iOS Premium</h2><p>Tu certificado, tus archivos, tu dispositivo.</p><div class="cert-bullets">✓ P12 + MobileProvision<br>✓ Validez: 12 meses<br>✓ Garantía de la tienda: 50 días<br>✓ Entrega privada en ZIP<br>✓ Firma e instalación de GBox desde Mis certificados</div><div class="cert-price"><small>PRECIO DE TU CUENTA</small><strong id="cert-price">Consultando…</strong></div><button class="cert-gold" type="button" id="cert-buy" disabled>Comprar certificado</button><button class="cert-link" style="width:100%" type="button" id="cert-udid">Obtener mi UDID ↗</button><p>01 Compra · 02 Registra tu UDID y contraseña P12 · 03 Recibe tus archivos · 04 Firma GBox en Mis certificados.</p><div id="cert-status" class="cert-status" role="status"></div></article></section>
 <section id="cert-orders" hidden><article class="cert-card"><div class="eyebrow">PRIVATE DELIVERY</div><h2>Mis certificados</h2><p>Consulta tus pedidos y abre tu entrega privada.</p><button class="cert-link" style="width:100%" type="button" id="cert-refresh">Actualizar pedidos</button><div id="cert-order-list"></div><div id="cert-order-status" class="cert-status" role="status"></div></article></section>
 <section id="keys-panel"><div class="toolbar"><div><h2>LICENCIAS</h2><small id="count">Catálogo personalizado</small></div><button id="refresh" class="refresh" type="button">↻ Actualizar</button></div>
 <div class="filter"><label for="sort">Ordenar catálogo</label><select id="sort"><option value="default">Predeterminado</option><option value="price">Menor precio</option><option value="days">Mayor duración</option><option value="stock">Mayor stock</option></select></div>
@@ -4308,7 +4355,7 @@ for(const b of document.querySelectorAll(".swatch"))b.addEventListener("click",(
 const art={polo:"data:image/webp;base64,UklGRrwDAABXRUJQVlA4ILADAACwGACdASpgAGAAPuFcpk2opSOiMBOdURAcCWkACxYIGro9Xf3+WsQnbnp0BU2YinU60q+kf+PfJTjZW7uAkY+H/DRoXgLaHX/0TZ/vrq9j26LHZ0lQeRHgXJq7mcawEClcx3TGE+BB6x2RqEYnhrJHBur0+5EbtAaHkJFRQJIe2T7fOw2Ls4LY6WLh211VxcEnfVHo+rveQGW3U7t3EFGjRAj6juIV1fooyIU6h9jHGtZFkF7hfrpTrEXLtJGQzw3SAS2ZqrCF/LZxIrNUAAD+9CPeay/70afsBVNjgPJg5mB/8owUBgc+cLlscT2rmZQhHFlDe1DxvfMPLuzNPF5AQhdUSz5sxMv7AlUpkRj5uA0eGPoqzv9CXobqfriumRn805uIgAgxY5NaXanlTtkL+vUvquJik1FCMbG601P043z0tmLhfHGe8oGo0OH7Cy2DJ+v8ughgW4zjpH9Y9qrbidg8luRpM6qstLpPyJH0yHtRi9/JbOwRhrv5JlmeTsabvkH/7HCcpSY9By7uq8SdOihUR7Sr/FO/dUNW0AjlTM5AdpVog/kOx8/sLmZ0hLpehebPeHmhLynFALCZc3ZrxvpMyn4bUPRU8qZmvSj2KGuUkRuubDlxk/coC+r4G4TrrhbP6ZYJdtXZ+IJrB6qi7TVFGnBh9a0d1H1RL23UucfbzGyHgZT6HF8RodJ2LZ4qs1Fiapk404uMaBmIplJ9ggq0BICIF4K3l3N7mN8ti5eCjufWmRV7Sb4uPtrBmI8lz8a0tLhH3Tzf1UP2eT93V3VOPWzFt64T0qu3eFRLCb334LwydbcmJpXHGYkh6utjAE6sR2S8IThZb3I6nb8VzZtGuqRBTmZXKauU5b4GjjMhhE3CwdaP8nS2/UEirTrIjKA04DoNbAFLSY/Sv+thl6CUosjdEXUsGs7yNOMkmb83MDooIGgW1dn91RQwIPA8IPxchZ69zFlfO4jliKT6qvf49IfxLmfZsXBhedVi4qC7Vrd93D6hGNz0q7pO2AONmx3x7F8ao7LI+UxrV95jZQqJ6UWERebxpyMTVADDEICCgM7e9+0YJmMy02YiiUXYMhBMJQTMBBEUPc8MVKaBi0wsrlyeLFyBjt5tHaM7PoMCnGRmgsiiOUpj2m46BxJEe69wCobqgtnv+SZNvA73dD3ROv9wQRxbMEv65AEk2IKA68o18MizxBzOmtVjLCmRsMGQ5ODX9arRmiam+3+mlCSxYHYxGM3MIgOVt7wwAA==",eye:"data:image/webp;base64,UklGRpQEAABXRUJQVlA4IIgEAABQGACdASpgAGAAPt1aok2opSMiNVit+RAbiWkAFHv042IHb+9OYJqUmqE1R3aZkQ8fxMkt6k9ctjsxZDjZ4KYtaBOkLTY388VLdYaET+oNaG75EEUQAFludyVrL70TlGBj3qeA58sRXx2Rlr8HrSZpD9xbQ5dPx2D8SjkPULeeIagrGdurzzRKBbiCXehRWYjSImLqZApdq1rU98Cgs7xNwycuFbqpHVs8RH1XZVY+jG/63/e2LNVgTIzZH0RgA3GkmmfbVCVzRyzAAAD+8gO6kRgFzJ/2Uy/Xh6D8432XittKfttjr88EkadVr7uIM3Tz/f5qF6zr00OqieunF1Sd2tulYTx/31pmvNjDrZKMum7rVoDotgxaNTMPcWvyATqbJn/a9KTJ7NBOoXVUGl9QOFyELyCdeweopMQIFiQCNBRi9zuJjqNwsvSimCc2AUIAXm7IkhvTCAZVt4cjOFsjYGJw5ApS4GsoMZVAAV7cDpdVY6fi9zOxQR/zqLUuK9ThIodrv/WusSfWwimme0C55OLSIR9RtTJ72b+xsk5jR/aRXf5051FgytVLZsguXggM3IZh0KIQWmog6zjOQcsqS96F7vR64h2P6MUkKucL5TsWhNfhy+uOv9RK80AIox4CACAJZmWSwi6PjbN7jzIx2P4LyVts6TxTpXEvI3S7DpGf3dqQpmKKOLzRf6ZsZg8rLHxaj2jEmxcagBIXc74HP/SLA/TUKtm4MMoAOzqRevxsCqRaEhS2gb6dl/lmEtNkb58ufQMT7yBY2c+6nHc4jNVJHzdZ3XvsxX7rWZ4DtPmJUEFMqnteGKe9yJ+mwQ7kQsqZUl+jwco5C1twt39HPbv4kUyvTl3h31phpkjMcTyihDwoA1eP87VI55nsc714uSdiu4P/E5o63tW52FJKNse+graYvKicnKBEm3GF9xI/RD/mdEeTt4nh6OpXnyiHdmSLDD6lACwJhqAmZj/SU2LDaf8lNsBMCnUKm4BzEGEEBFP325BIW0UjXtHWzVpJDLySPq6y0rfv5DZSih+JeflSachotExXAFuBrfw0gcKZcGRdKpzFDSf7Z/5fXSha73vRXrSsP8O2mA4YmJMXIg2WL68n+rVSM0GC1K+yfe/m9xquiVxp50A3CrLheEnzmDi0+Rn8YiIK95Aa1agaycIlbft6p0i8lOzpPxQ+kBAJ5RSa57Qp1jMbC6Y6iDaxTpq59dvyf2hVgCvwvi8ECVFOzlVlnuIUTuxrPalEf9nYkTws3yEkJNGYPcUtTyHIv68SJOiMCu6La7Q19B4EMi02/ZMcAQGWtovkD6jbS5JCcu71ZFd+TEqPk3xMQqjmahVhU4TA30HpYz+y9uWQrXjifUizPW+SQRlfUPobqdZUQdfRpkcIsDgmGifouQk3aJR0QRLQKITSkBXBC7tjLg9G6/fU31z0I6MX1Z20Zpwjn0AE541dXHYU5/LVscYwKXLmxaW+opptHw9njIpjTWhsLpOkQLYKlDH3HF0q0Go3Ru1wAx8W+2Hz09mAoySpzPAk7IwAAA=="};
 function productArt(name){const s=String(name).toLowerCase();let source=s.includes("26-27")||s.includes("27.2.1")?art.eye:s.includes("external ios")?art.polo:null;if(!source)return icon(/ios/i.test(name));const wrap=node("div","symbol"),img=node("img","");img.alt="";img.src=source;img.addEventListener("error",()=>wrap.replaceChildren(icon(/ios/i.test(name))),{once:true});wrap.append(img);return wrap;}
 
-if(tg){tg.ready();tg.expand();}
+if(tg){tg.ready();tg.expand();}const rsLogo=document.querySelector(".hero-art img");if(rsLogo)document.querySelector(".hero").style.setProperty("--rs-art","url("+rsLogo.src+")");
 function node(tag,cls,value){const n=document.createElement(tag);if(cls)n.className=cls;if(value!==undefined)n.textContent=value;return n;}
 function dollars(cents){return "$"+(cents/100).toFixed(2);}
 function icon(isIos){const wrap=node("div","symbol");wrap.setAttribute("aria-hidden","true");const svg=document.createElementNS("http://www.w3.org/2000/svg","svg");svg.setAttribute("viewBox","0 0 32 32");const shapes=isIos?[["rect",{x:9,y:3,width:14,height:26,rx:4}],["path",{d:"M13 7h6m-5 18h4"}]]:[["circle",{cx:16,cy:16,r:12}],["circle",{cx:16,cy:16,r:7}],["circle",{cx:16,cy:16,r:2}],["path",{d:"M16 1v5m0 20v5M1 16h5m20 0h5"}]];for(const [tag,attrs] of shapes){const el=document.createElementNS("http://www.w3.org/2000/svg",tag);for(const [key,val] of Object.entries(attrs))el.setAttribute(key,val);svg.append(el);}wrap.append(svg);return wrap;}
@@ -4324,7 +4371,9 @@ tabs.forEach((b,i)=>b.addEventListener("click",()=>switchTab(i)));
 function setupCertificates(cert){tabs[1].hidden=tabs[2].hidden=!cert;if(!cert){switchTab(0);return;}document.getElementById("cert-price").textContent=dollars(cert.price_cents);certBuy.disabled=!cert.configured;certStatus.textContent=cert.configured?"":"Certificados temporalmente no disponibles.";}
 certBuy.addEventListener("click",async()=>{if(certBuy.disabled)return;certBuy.disabled=true;certStatus.textContent="Verificando disponibilidad…";try{await call("/catalog/certificate",{});certStatus.textContent="Confirma la compra en Telegram.";tg.close();}catch(e){certStatus.textContent=e.message;certBuy.disabled=false;}});
 document.getElementById("cert-udid").addEventListener("click",async(e)=>{const b=e.currentTarget;b.disabled=true;try{const d=await call("/catalog/udid",{});tg.openLink(d.url,{try_instant_view:false});}catch(err){certStatus.textContent=err.message;}finally{b.disabled=false;}});
-async function loadCertificates(){const box=document.getElementById("cert-order-list");orderStatus.textContent="Consultando pedidos…";try{const d=await call("/catalog/certificates",{});box.replaceChildren();for(const o of d.orders){const card=node("div","cert-order");card.append(node("strong","",o.name),node("small","",o.status));if(o.url){const a=node("a","cert-link","Abrir certificado / GBox / ZIP");a.href=o.url;a.addEventListener("click",e=>{e.preventDefault();tg.openLink(o.url,{try_instant_view:false});});card.append(a);}box.append(card);}orderStatus.textContent=d.orders.length?"":"Todavía no tienes pedidos.";}catch(e){box.replaceChildren();orderStatus.textContent=e.message;}}
+function deliveryLink(label,url){const a=node("a","cert-link",label);a.href=url;a.addEventListener("click",e=>{e.preventDefault();tg.openLink(url,{try_instant_view:false});});return a;}
+let orderLoading=false;
+async function loadCertificates(){if(orderLoading)return;orderLoading=true;const box=document.getElementById("cert-order-list");orderStatus.textContent="Consultando pedidos…";try{const d=await call("/catalog/certificates",{});box.replaceChildren();for(const o of d.orders){const card=node("div","cert-order");card.append(node("strong","",o.name),node("small","",({completed:"Certificado listo",pending:"En proceso",processing:"En proceso",submitting:"Registrando",failed:"Revisión necesaria",revoked:"Revocado",cancelled:"Cancelado"})[o.status]||o.status));if(o.url)card.append(deliveryLink("Ver certificado · P12 y contraseña",o.url));if(o.gbox==="ready"&&o.install){const a=deliveryLink("⚡ Instalar GBox firmado",o.install);a.classList.add("cert-gold");card.append(a);}else if(o.gbox){const b=node("button","cert-gold",o.gbox==="processing"?"Firmando GBox…":o.gbox==="failed"?"Reintentar firma GBox":"Firmar GBox");b.type="button";b.style.marginTop="10px";b.disabled=o.gbox==="processing";b.addEventListener("click",async()=>{b.disabled=true;try{const x=await call("/catalog/sign-gbox",{order_id:o.id});orderStatus.textContent=({processing:"Firma en curso. Actualiza los pedidos para comprobar el resultado.",ready:"Firma lista.",busy:"El firmador está ocupado. Intenta más tarde.",unavailable:"Firma no disponible. Contacta al soporte."})[x.status]||"Consulta el estado.";if(x.status==="ready"||x.status==="processing")await loadCertificates();else b.disabled=false;}catch(e){orderStatus.textContent=e.message;b.disabled=false;}});card.append(b);}if(o.zip)card.append(deliveryLink("📦 Descargar paquete ZIP",o.zip));box.append(card);}orderStatus.textContent=d.orders.length?"":"Todavía no tienes pedidos.";if(d.orders.some(o=>o.gbox==="processing"))setTimeout(()=>{if(!ordersPanel.hidden)loadCertificates();},8000);}catch(e){box.replaceChildren();orderStatus.textContent=e.message;}finally{orderLoading=false;}}
 document.getElementById("cert-refresh").addEventListener("click",loadCertificates);
 refresh.addEventListener("click",load);sort.addEventListener("change",render);load();
 </script></body></html>"""
@@ -4391,9 +4440,65 @@ async def catalog_send_certificate_offer(bot, uid):
     validity = str(plan.get("validity") or "12 meses")
     if validity.strip().lower() == "valid for 12 months":
         validity = "12 meses"
-    await bot.send_message(uid, certificate_purchase_caption(settings.chungchi_sell_price_cents, validity),
-                           reply_markup=certificate_purchase_buttons(), parse_mode=ParseMode.HTML)
+    price = certificate_price_cents(uid)
+    await bot.send_message(uid, certificate_purchase_caption(price, validity),
+                           reply_markup=certificate_purchase_buttons(price), parse_mode=ParseMode.HTML)
     return True
+
+
+_gbox_jobs = {}
+_gbox_results = {}
+
+
+async def prepare_catalog_gbox(uid, order_id):
+    from app_signing import sign_ipa
+    try:
+        row = db.certificate_order(order_id, uid)
+        source = db.certificate_ipa("gbox")
+        if not row or row["status"] != "completed" or not row["download_url"] or not source:
+            _gbox_results[order_id] = "unavailable"
+            return
+        cert_zip = await asyncio.to_thread(chungchi.download, row["download_url"])
+        cache = Path(settings.database_path).resolve().parent / "signer-cache"
+        ipa, bundle, version = await asyncio.to_thread(sign_ipa, source["ipa"], cert_zip,
+                                                        row["p12_password"], row["udid"], cache)
+        current = db.certificate_order(order_id, uid)
+        current_source = db.certificate_ipa("gbox")
+        if not current or current["status"] != "completed" or not current_source or current_source["uploaded_at"] != source["uploaded_at"]:
+            _gbox_results[order_id] = "unavailable"
+            return
+        db.set_signed_certificate_app(order_id, "gbox", ipa, bundle, version)
+        _gbox_results.pop(order_id, None)
+    except Exception as exc:
+        log.warning("GBox preparation failed for order %s: %s", order_id, type(exc).__name__)
+        _gbox_results[order_id] = "failed"
+        if len(_gbox_results) > 128:
+            _gbox_results.pop(next(iter(_gbox_results)), None)
+    finally:
+        _gbox_jobs.pop(order_id, None)
+
+
+async def queue_catalog_gbox(uid, order_id):
+    row = db.certificate_order(order_id, uid)
+    if not row or row["status"] != "completed" or not row["download_url"]:
+        return "unavailable"
+    if db.signed_certificate_app(order_id, "gbox"):
+        return "ready"
+    if order_id in _gbox_jobs:
+        return "processing"
+    if _gbox_jobs:
+        return "busy"
+    if not db.certificate_ipa("gbox"):
+        return "unavailable"
+    _gbox_results.pop(order_id, None)
+    _gbox_jobs[order_id] = asyncio.create_task(prepare_catalog_gbox(uid, order_id))
+    return "processing"
+
+
+async def catalog_order_states(uid, order_ids):
+    return {oid: ("ready" if db.signed_certificate_app(oid, "gbox") else
+                  "processing" if oid in _gbox_jobs else _gbox_results.get(oid, "new"))
+            for oid in order_ids}
 
 
 class CatalogHealthHandler(HealthHandler):
@@ -4416,7 +4521,7 @@ class CatalogHealthHandler(HealthHandler):
 
     def do_POST(self):
         path = urlsplit(self.path).path
-        if path not in ("/catalog/api", "/catalog/select", "/catalog/certificate", "/catalog/udid", "/catalog/certificates"):
+        if path not in ("/catalog/api", "/catalog/select", "/catalog/certificate", "/catalog/udid", "/catalog/certificates", "/catalog/sign-gbox"):
             super().do_POST()
             return
         try:
@@ -4436,12 +4541,12 @@ class CatalogHealthHandler(HealthHandler):
                              "duration_days": int(p["duration_days"]), "stock": int(p["stock"])}
                             for p in db.products_for_user(uid)]
                 user = db.user(uid)
-                certificate = ({"price_cents": int(settings.chungchi_sell_price_cents),
+                certificate = ({"price_cents": certificate_price_cents(uid),
                                 "configured": bool(chungchi.configured)}
                                if scope_allows(user, "certificates") else None)
                 self._catalog_response(200, {"products": products, "certificate": certificate})
                 return
-            if path in ("/catalog/certificate", "/catalog/udid", "/catalog/certificates"):
+            if path in ("/catalog/certificate", "/catalog/udid", "/catalog/certificates", "/catalog/sign-gbox"):
                 if not scope_allows(db.user(uid), "certificates"):
                     self._catalog_response(403, {"error": "unauthorized"})
                     return
@@ -4454,14 +4559,29 @@ class CatalogHealthHandler(HealthHandler):
                     db.create_udid_session(token, uid)
                     self._catalog_response(200, {"url": f"{base}/udid/{token}"})
                     return
+                if path == "/catalog/sign-gbox":
+                    order_id = payload.get("order_id")
+                    if type(order_id) is not int or order_id <= 0:
+                        raise ValueError("order_id")
+                    future = asyncio.run_coroutine_threadsafe(queue_catalog_gbox(uid, order_id), self.server.event_loop)
+                    self._catalog_response(200, {"status": future.result(timeout=15)})
+                    return
                 if path == "/catalog/certificates":
                     orders = []
-                    for row in db.certificate_orders_for_user(uid):
+                    rows = db.certificate_orders_for_user(uid)
+                    completed = [int(row["id"]) for row in rows if row["status"] == "completed" and row["download_url"]]
+                    future = asyncio.run_coroutine_threadsafe(catalog_order_states(uid, completed), self.server.event_loop)
+                    states = future.result(timeout=15)
+                    for row in rows:
                         token = row["install_token"]
                         link = (f"{base}/certificate/install/{token}"
                                 if token and base.startswith("https://") and row["status"] not in ("failed", "cancelled", "revoked") else None)
-                        orders.append({"name": str(row["display_name"] or "Certificado iOS"),
-                                       "status": str(row["status"]), "url": link})
+                        state = states.get(int(row["id"]))
+                        root = f"{base}/certificate" if link else ""
+                        orders.append({"id": int(row["id"]), "name": str(row["display_name"] or "Certificado iOS"),
+                                       "status": str(row["status"]), "url": link, "gbox": state,
+                                       "install": f"{root}/launch/{token}?app=gbox" if root and state == "ready" else None,
+                                       "zip": f"{root}/download/{token}" if root and state else None})
                     self._catalog_response(200, {"orders": orders})
                     return
                 app = self.server.applications.get("/telegram/reseller")
