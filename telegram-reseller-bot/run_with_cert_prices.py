@@ -21,7 +21,7 @@ def cert_price_key(user_id: int) -> str:
 
 
 def certificate_price(user_id: int) -> int:
-    raw = bot.db.private_setting(cert_price_key(user_id))
+    raw = bot.db.private_setting(cert_price_key(user_id)) or bot.db.private_setting(f"certificate_price:{user_id}")
     if raw:
         try:
             value = int(raw)
@@ -185,7 +185,7 @@ async def show_certificate_offer(update):
     validity = str(plan.get("validity") or "12 meses")
     if validity.strip().lower() == "valid for 12 months":
         validity = "12 meses"
-    keys = bot.certificate_purchase_buttons()
+    keys = bot.certificate_purchase_buttons(price)
     offer = bot.certificate_purchase_caption(price, validity)
     cover = bot.db.certificate_offer_photo() or bot.randy_cover()
     try:
@@ -258,44 +258,8 @@ async def callback(update, context):
         )
         return
 
-    if data == "cert:confirm":
-        if admin_panel or user["role"] not in ("reseller", "admin") or not bot.scope_allows(user, "certificates"):
-            await query.answer("Acceso no autorizado", show_alert=True)
-            return
-        await query.answer("Verificando disponibilidad…")
-        try:
-            plans, balance = await asyncio.gather(
-                asyncio.to_thread(bot.chungchi.plans), asyncio.to_thread(bot.chungchi.balance)
-            )
-            plan = next((p for p in plans if int(p.get("id", -1)) == bot.settings.chungchi_plan_id), None)
-            if not plan or float(balance.get("wallet", 0) or 0) < float(plan.get("amount", 0) or 0):
-                raise ChungChiError("Certificados agotados temporalmente")
-            digest = hashlib.sha256(
-                f"{query.from_user.id}:{query.message.chat_id}:{query.message.message_id}:{bot.settings.bot_token}".encode()
-            ).hexdigest().upper()
-            key_code = f"CERT-{digest[:4]}-{digest[4:8]}-{digest[8:12]}"
-            price = certificate_price(query.from_user.id)
-            issued = bot.db.buy_certificate_key(query.from_user.id, key_code, price)
-        except sqlite3.IntegrityError:
-            await query.answer("Esta compra ya fue procesada", show_alert=True)
-            return
-        except (ChungChiError, InsufficientBalance, NotApproved, ProductRestricted) as exc:
-            await query.message.reply_text(f"❌ {html.escape(str(exc))}", parse_mode=ParseMode.HTML)
-            return
-        await query.edit_message_reply_markup(reply_markup=None)
-        await bot.reply_with_icons(query.message,
-            f"{bot.message_icon('certificate_paid', '✅')} <b>𝙍𝘼𝙉𝘿𝙔 𝙈𝙊𝘿 // 𝙆𝙀𝙔 𝙀𝙉𝙏𝙍𝙀𝙂𝘼𝘿𝘼</b>\n"
-            "<code>certificate.payment = ACCEPTED</code>\n"
-            "━━━━━━━━━━━━━━━━━━\n"
-            f"🔑 Key: <code>{issued['key_code']}</code>\n"
-            f"💵 Precio aplicado: <b>{bot.money(price)}</b>\n"
-            f"💰 Saldo restante: <b>{bot.money(issued['balance_cents'])}</b>\n\n"
-            "📲 Primero elige iPhone o iPad; después registrarás el UDID. Cuando esté listo quedará guardado en <b>💠 Tu certificado</b>.",
-            reply_markup=bot.certificate_menu(bot.language_of(user)),
-        )
-        context.user_data["flow"] = {"name": "certificate_device", "certificate_key": issued["key_code"]}
-        await bot.ask_certificate_device(query.message)
-        return
+    if data.startswith("cert:confirm:") or data == "cert:confirm":
+        return await _original_callback(update, context)
 
     return await _original_callback(update, context)
 
@@ -319,6 +283,7 @@ async def handle_flow(update, context, text_override: str | None = None):
             await update.effective_message.reply_text("❌ Socio no encontrado.")
             return True
         bot.db.set_private_setting(cert_price_key(target), str(price))
+        bot.db.set_private_setting(f"certificate_price:{target}", "")
         context.user_data.pop("flow", None)
         await update.effective_message.reply_text(
             f"✅ 🍎 Precio especial de Certificado iOS para este socio: <b>{bot.money(price)}</b>",
