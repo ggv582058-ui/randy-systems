@@ -3347,15 +3347,18 @@ async def callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             return
         await query.edit_message_reply_markup(reply_markup=None)
         await reply_certificate_menu(query.message,
-            "🎉 <b>PAGO CONFIRMADO</b>\n━━━━━━━━━━━━━━━━━━\n"
+            "✅ <b>RANDY MOD // KEY ENTREGADA</b>\n"
+            "<code>certificate.payment = ACCEPTED</code>\n━━━━━━━━━━━━━━━━━━\n"
             f"🔑 Key: <code>{issued['key_code']}</code>\n"
+            f"💵 Precio aplicado: <b>{money(price)}</b>\n"
             f"💰 Saldo restante: <b>{money(issued['balance_cents'])}</b>\n\n"
-            "La key se activó para iniciar tu certificado.",
+            "📲 Primero elige iPhone o iPad; después registrarás el UDID. "
+            "Cuando esté listo quedará guardado en 💠 Tu certificado.",
             language_of(user),
             parse_mode=ParseMode.HTML,
         )
-        context.user_data["flow"] = {"name": "certificate_udid", "certificate_key": issued["key_code"]}
-        await query.message.reply_text("📱 Envía el UDID del iPhone o iPad o usa nuestra página privada:", reply_markup=udid_buttons(query.from_user.id))
+        context.user_data["flow"] = {"name": "certificate_device", "certificate_key": issued["key_code"]}
+        await ask_certificate_device(query.message)
         return
 
     if data.startswith("certdevice:"):
