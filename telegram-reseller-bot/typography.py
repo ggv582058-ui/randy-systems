@@ -90,7 +90,14 @@ def style_markup(markup):
             for button in row:
                 original = button.text
                 text = _within_limit(developer_text(original), original, 64)
-                buttons.append(InlineKeyboardButton(text, **_button_fields(button, _INLINE_FIELDS)))
+                fields = _button_fields(button, _INLINE_FIELDS)
+                callback = fields.get("callback_data") or ""
+                url = fields.get("url") or ""
+                app_url = getattr(fields.get("web_app"), "url", "") or ""
+                if callback.startswith(("certdevice:", "certapp:", "cert:")) or "/certificate/" in url or "/certificate/" in app_url or "/udid/" in app_url:
+                    if not fields.get("style"):
+                        fields["style"] = "success" if (callback == "cert:create" or "gbox" in callback or "/mini/" in app_url) else "primary"
+                buttons.append(InlineKeyboardButton(text, **fields))
             rows.append(buttons)
         return InlineKeyboardMarkup(rows)
     return markup
