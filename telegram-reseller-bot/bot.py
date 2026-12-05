@@ -1343,9 +1343,9 @@ async def send_certificate_package(bot, order):
     stream.name = name + ".zip"
     media.append(InputMediaDocument(stream, caption=f"ZIP · {name} | P12 + Perfil"))
     if len(media) > 1:
-        await bot.send_media_group(order["user_id"], media=media, protect_content=True)
+        await bot.send_media_group(order["user_id"], media=media)
     else:
-        await bot.send_document(order["user_id"], stream, caption=f"ZIP · {name}", protect_content=True)
+        await bot.send_document(order["user_id"], stream, caption=f"ZIP · {name}")
 
 
 async def send_certificate_receipt(bot, order):
