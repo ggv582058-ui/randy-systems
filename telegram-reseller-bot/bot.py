@@ -14,6 +14,7 @@ import secrets
 import signal
 import sqlite3
 import time
+import zipfile
 import urllib.request
 import urllib.error
 from datetime import datetime, timedelta, timezone
@@ -23,7 +24,7 @@ from pathlib import Path
 from urllib.parse import parse_qsl, urlparse, urlsplit
 from zoneinfo import ZoneInfo
 
-from telegram import InlineKeyboardButton, InlineKeyboardMarkup, InputMediaPhoto, InputMediaVideo, KeyboardButton, MessageEntity, ReplyKeyboardMarkup, Update, WebAppInfo
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup, InputMediaPhoto, InputMediaVideo, InputMediaDocument, KeyboardButton, MessageEntity, ReplyKeyboardMarkup, Update, WebAppInfo
 from telegram.constants import ParseMode
 from telegram.error import BadRequest
 from telegram.ext import Application, ApplicationBuilder, CallbackQueryHandler, CommandHandler, ContextTypes, MessageHandler, filters
@@ -1145,11 +1146,18 @@ async def show_certificate_offer(update: Update) -> None:
     validity = str(plan.get("validity") or "12 meses")
     if validity.strip().lower() == "valid for 12 months":
         validity = "12 meses"
-    await update.effective_message.reply_text(
-        certificate_purchase_caption(price := certificate_price_cents(update.effective_user.id), validity),
-        reply_markup=certificate_purchase_buttons(price),
-        parse_mode=ParseMode.HTML,
-    )
+    price = certificate_price_cents(update.effective_user.id)
+    caption = certificate_purchase_caption(price, validity)
+    cover = db.certificate_offer_photo() or randy_cover()
+    if cover:
+        try:
+            await update.effective_message.reply_photo(io.BytesIO(cover), caption=caption,
+                reply_markup=certificate_purchase_buttons(price), parse_mode=ParseMode.HTML)
+            return
+        except BadRequest:
+            log.warning("No se pudo mostrar la portada del certificado")
+    await update.effective_message.reply_text(caption, reply_markup=certificate_purchase_buttons(price),
+                                              parse_mode=ParseMode.HTML)
 
 
 async def begin_certificate_key(update: Update, context: ContextTypes.DEFAULT_TYPE, key_code: str | None = None) -> None:
@@ -1291,18 +1299,74 @@ def certificate_status_text(order) -> str:
 
 def certificate_file_buttons(order) -> InlineKeyboardMarkup | None:
     base_url = os.getenv("RENDER_EXTERNAL_URL", os.getenv("WEBHOOK_BASE_URL", "")).rstrip("/")
-    if not base_url.startswith("https://") or not order["install_token"]:
-        return None
-    root = f"{base_url}/certificate"
-    token = order["install_token"]
-    rows = [[InlineKeyboardButton("🌐 Abrir certificado", url=f"{root}/install/{token}")]]
+    rows = []
     if order["status"] == "completed" and order["download_url"]:
-        rows.extend([
-            [InlineKeyboardButton("📦 Descargar ZIP", url=f"{root}/download/{token}")],
-            [InlineKeyboardButton("🔐 P12", url=f"{root}/component/{token}/p12"),
-             InlineKeyboardButton("📲 MobileProvision", url=f"{root}/component/{token}/mobileprovision")],
-        ])
-    return InlineKeyboardMarkup(rows)
+        rows.append([InlineKeyboardButton("📦 Obtener certificado", callback_data=f"cert:files:{order['id']}")])
+    if base_url.startswith("https://") and order["install_token"]:
+        rows.append([InlineKeyboardButton("🌐 Mi certificado en la web",
+            url=f"{base_url}/certificate/install/{order['install_token']}")])
+    return InlineKeyboardMarkup(rows) if rows else None
+
+
+def certificate_gbox_card(order):
+    signed = db.signed_certificate_app(order["id"], "gbox")
+    base = os.getenv("RENDER_EXTERNAL_URL", os.getenv("WEBHOOK_BASE_URL", "")).rstrip("/")
+    if signed and base.startswith("https://") and order["install_token"]:
+        version = html.escape(str(signed["version"] or ""))
+        return (f"✅ <b>GBox v{version} lista para instalar</b>\n"
+                "Toca Instalar GBox y confirma cuando iOS lo solicite.",
+                InlineKeyboardMarkup([[InlineKeyboardButton("🟩 Instalar GBox",
+                    web_app=WebAppInfo(f"{base}/certificate/mini/{order['install_token']}?app=gbox"), style="success")]]))
+    return ("🟩 <b>RANDY MOD / INSTALACIÓN PRIVADA · GBox</b>\n"
+            "Firma GBox con tu certificado. Cuando esté lista podrás instalarla.",
+            InlineKeyboardMarkup([[InlineKeyboardButton("🟩 Firmar / comprobar GBox",
+                callback_data=f"cert:gb:{order['id']}", style="success")]]))
+
+
+async def send_certificate_package(bot, order):
+    data = await asyncio.to_thread(chungchi.download, order["download_url"])
+    name = safe_certificate_name(order["display_name"]) or "certificate"
+    media = []
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            for extension, label in ((".p12", "P12"), (".mobileprovision", "Perfil")):
+                matches = [item for item in archive.infolist() if not item.is_dir()
+                           and item.filename.lower().endswith(extension) and item.file_size <= 10 * 1024 * 1024]
+                if matches:
+                    stream = io.BytesIO(archive.read(min(matches, key=lambda item: len(item.filename))))
+                    stream.name = name + extension
+                    media.append(InputMediaDocument(stream, caption=f"{label} · {name}"))
+    except (zipfile.BadZipFile, RuntimeError, OSError, ValueError):
+        log.warning("No se pudieron extraer componentes del certificado %s", order["id"])
+        media = []
+    stream = io.BytesIO(data)
+    stream.name = name + ".zip"
+    media.append(InputMediaDocument(stream, caption=f"ZIP · {name} | P12 + Perfil"))
+    if len(media) > 1:
+        await bot.send_media_group(order["user_id"], media=media, protect_content=True)
+    else:
+        await bot.send_document(order["user_id"], stream, caption=f"ZIP · {name}", protect_content=True)
+
+
+async def send_certificate_receipt(bot, order):
+    await bot.send_message(order["user_id"],
+        "📦 <b>RANDY MOD / ENTREGA PRIVADA</b>\n━━━━━━━━━━━━━━━━━━\n"
+        "✅ Paquete ZIP del certificado\n"
+        f"🔐 Contraseña P12: <code>{html.escape(order['p12_password'])}</code>\n"
+        "Guarda tus archivos y contraseña en privado.\n"
+        "Puedes recuperar tu enlace web desde el bot.",
+        reply_markup=certificate_file_buttons(order), parse_mode=ParseMode.HTML, protect_content=True)
+    caption, buttons = certificate_gbox_card(order)
+    logo = db.certificate_logo("gbox")
+    if logo:
+        try:
+            await bot.send_photo(order["user_id"], io.BytesIO(logo), caption=caption,
+                reply_markup=buttons, parse_mode=ParseMode.HTML, protect_content=True)
+            return
+        except BadRequest:
+            pass
+    await bot.send_message(order["user_id"], caption, reply_markup=buttons, parse_mode=ParseMode.HTML,
+                           protect_content=True)
 
 
 async def deliver_certificate(bot, order) -> None:
@@ -1312,35 +1376,26 @@ async def deliver_certificate(bot, order) -> None:
     if order_id in _delivery_in_progress or time.monotonic() < _delivery_retry_after.get(order_id, 0):
         return
     _delivery_in_progress.add(order_id)
-    keys = certificate_file_buttons(order)
     try:
-        data = await asyncio.to_thread(chungchi.download, order["download_url"])
-        stream = io.BytesIO(data)
-        stream.name = f"{safe_certificate_name(order['display_name']) or 'certificate'}.zip"
-        await bot.send_document(
-            order["user_id"], stream,
-            caption=(
-                "✅ <b>CERTIFICADO LISTO</b>\n━━━━━━━━━━━━━━━━━━\n"
-                f"📦 Nombre: <b>{html.escape(order['display_name'])}</b>\n"
-                f"🔐 Contraseña P12: <code>{html.escape(order['p12_password'])}</code>\n"
-                f"🧾 Pedido: <code>{html.escape(order['provider_order_code'] or '')}</code>"
-            ),
-            reply_markup=keys,
-            parse_mode=ParseMode.HTML,
-        )
-        db.mark_certificate_delivered(order["id"])
+        current = db.certificate_order(order_id, order["user_id"])
+        if not current or current["status"] != "completed" or current["delivered_at"]:
+            return
+        await send_certificate_package(bot, current)
+        db.mark_certificate_delivered(order_id)
         _delivery_retry_after.pop(order_id, None)
+        try:
+            await send_certificate_receipt(bot, current)
+        except Exception:
+            log.warning("No se pudo mostrar el recibo de certificado %s", order_id)
     except Exception as exc:
-        log.warning("No se pudo enviar el ZIP del certificado %s: %s", order["id"], exc)
+        log.warning("No se pudo enviar el certificado %s: %s", order_id, type(exc).__name__)
         _delivery_retry_after[order_id] = time.monotonic() + 90
         if order_id not in _delivery_notice_sent:
             _delivery_notice_sent.add(order_id)
             try:
-                await bot.send_message(
-                    order["user_id"],
-                    "✅ Tu certificado está listo. Usa el enlace privado mientras reintento enviarte el ZIP.",
-                    reply_markup=keys,
-                )
+                await bot.send_message(order["user_id"],
+                    "✅ Tu certificado está listo. Usa el enlace privado mientras reintento enviarte los archivos.",
+                    reply_markup=certificate_file_buttons(order))
             except Exception:
                 log.warning("No se pudo notificar la entrega alternativa del pedido %s", order_id)
     finally:
@@ -1385,7 +1440,8 @@ async def submit_certificate_order(message, context: ContextTypes.DEFAULT_TYPE, 
         else:
             await status_message.edit_text("⚠️ El pedido necesita verificación. Lo revisaré antes de cualquier reintento para evitar un cobro duplicado.")
         return
-    await status_message.edit_text(certificate_status_text(order), parse_mode=ParseMode.HTML, reply_markup=status_buttons)
+    await status_message.edit_text(certificate_status_text(order), parse_mode=ParseMode.HTML,
+                                   reply_markup=certificate_file_buttons(order) or status_buttons)
     if order["status"] == "completed":
         await deliver_certificate(context.bot, order)
 
@@ -2446,6 +2502,21 @@ async def handle_text_menu(update: Update, context: ContextTypes.DEFAULT_TYPE) -
             context.user_data.pop("certificate_pending", None)
             await show_certificate_offer(update)
             return
+        if text in ("💠 Tu certificado", "💠 My certificate", "Tu certificado", "My certificate"):
+            if not scope_allows(user, "certificates"):
+                await update.effective_message.reply_text("🔒 Tu catálogo no incluye certificados.")
+                return
+            context.user_data.pop("flow", None)
+            rows = db.certificate_orders_for_user(update.effective_user.id, limit=10)
+            if not rows:
+                await update.effective_message.reply_text("💠 Todavía no tienes certificados registrados.")
+                return
+            for row in rows:
+                row = db.renew_certificate_link(row["id"], update.effective_user.id,
+                    settings.certificate_link_ttl_hours) or row
+                await update.effective_message.reply_text(certificate_status_text(row),
+                    reply_markup=certificate_file_buttons(row), parse_mode=ParseMode.HTML, protect_content=True)
+            return
         if text in ("🔑 Use Key", "Use Key"):
             context.user_data.pop("certificate_pending", None)
             await begin_certificate_key(update, context)
@@ -3380,6 +3451,53 @@ async def callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             await query.message.reply_text(
                 "🔐 <b>03 / Contraseña P12</b>\nEscribe una contraseña para tu certificado.",
                 parse_mode=ParseMode.HTML)
+        return
+
+    if data.startswith(("cert:files:", "cert:gb:")):
+        if admin_panel or user["role"] not in ("reseller", "admin") or not scope_allows(user, "certificates"):
+            await query.answer("Acceso no autorizado", show_alert=True)
+            return
+        try:
+            order_id = int(data.rsplit(":", 1)[-1])
+        except ValueError:
+            await query.answer("Pedido inválido", show_alert=True)
+            return
+        row = db.certificate_order(order_id, query.from_user.id)
+        if not row or row["status"] != "completed" or not row["download_url"]:
+            await query.answer("Certificado no disponible", show_alert=True)
+            return
+        row = db.renew_certificate_link(order_id, query.from_user.id,
+            settings.certificate_link_ttl_hours) or row
+        if data.startswith("cert:files:"):
+            if order_id in _delivery_in_progress or time.monotonic() < _delivery_retry_after.get(order_id, 0):
+                await query.answer("Espera antes de solicitar otra copia.", show_alert=True)
+                return
+            _delivery_in_progress.add(order_id)
+            _delivery_retry_after[order_id] = time.monotonic() + 30
+            try:
+                await query.answer("Preparando tus archivos…")
+                await send_certificate_package(context.bot, row)
+                db.mark_certificate_delivered(order_id)
+                await send_certificate_receipt(context.bot, row)
+            except Exception:
+                log.warning("No se pudo recuperar el certificado %s", order_id)
+                await query.message.reply_text("No pude enviar todos los archivos. Usa Mi certificado en la web.")
+            finally:
+                _delivery_in_progress.discard(order_id)
+            return
+        state = await queue_catalog_gbox(query.from_user.id, order_id)
+        if state == "ready":
+            caption, buttons = certificate_gbox_card(row)
+            await query.answer("Firma lista")
+            if query.message.photo:
+                await query.edit_message_caption(caption=caption, reply_markup=buttons, parse_mode=ParseMode.HTML)
+            else:
+                await query.edit_message_text(caption, reply_markup=buttons, parse_mode=ParseMode.HTML)
+        else:
+            await query.answer({"processing": "Firma en proceso. Pulsa de nuevo para comprobar.",
+                                "busy": "Firmador ocupado. Intenta de nuevo.",
+                                "unavailable": "GBox no está disponible."}.get(state, "No se pudo firmar."),
+                               show_alert=True)
         return
 
     if data == "cert:create":
