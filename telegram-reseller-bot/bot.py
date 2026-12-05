@@ -1990,6 +1990,41 @@ def rs_premium_summary(row):
     return (str(row.get("label") or "Sin nombre")+" · "+status+"\nDías restantes: "+str(remaining)+
             "\nVence: "+expiration+"\nDispositivos: "+str(row.get("devices",0))+"/"+str(row.get("max_devices",1))+"\nID: "+str(row["id"]))
 
+def rs_owner_card(balance=None, row=None, action="info"):
+    from certificate_card import _crystal, _font, _fit, _panel, _jpeg
+    picture, draw = _crystal(960, 320 if row is None else 735)
+    draw.text((48, 42), "RS  /  PREMIUM LICENSE STUDIO", font=_font(25, True), fill="#80ceff")
+    draw.text((48, 88), "PANEL OWNER" if row is None else {"block":"KEY BLOQUEADA","unblock":"KEY DESBLOQUEADA","reset":"HWID RESTABLECIDO","info":"DETALLE DE LICENCIA"}.get(action,"LICENCIA RS"), font=_font(38, True), fill="white")
+    draw.line((48, 145, 912, 145), fill="#49baff", width=2)
+    if row is None:
+        _panel(draw, (48, 174, 912, 268))
+        draw.text((74, 189), "SALDO DISPONIBLE", font=_font(20, True), fill="#9dc9f0")
+        draw.text((74, 219), str(balance), font=_font(31, True), fill="white")
+        draw.text((48, 286), "OWNER  /  EMISION GRATUITA  /  1 A 365 DIAS", font=_font(17, True), fill="#8ac8ff")
+    else:
+        expiry = int(row["expires_at"])
+        remaining = max(0, (expiry - int(datetime.now(timezone.utc).timestamp()) + 86399) // 86400)
+        status = {"blocked":"BLOQUEADA","active":"ACTIVA","expired":"VENCIDA"}.get(row.get("status"),"NO DISPONIBLE")
+        draw.rounded_rectangle((48, 166, 912, 227), radius=18, fill="#471d35" if status=="BLOQUEADA" else "#123648", outline="#ff6580" if status=="BLOQUEADA" else "#50c8ff", width=2)
+        draw.text((70, 181), status, font=_font(29, True), fill="#ffd4db" if status=="BLOQUEADA" else "#d5f5ff")
+        fields = [("NOMBRE", str(row.get("label") or "Sin nombre")), ("DIAS RESTANTES", str(remaining)), ("VENCE UTC", datetime.fromtimestamp(expiry, timezone.utc).strftime("%Y-%m-%d %H:%M")), ("DISPOSITIVOS", str(row.get("devices",0))+"/"+str(row.get("max_devices",1))), ("ID", str(row["id"]))]
+        for i, (label, value) in enumerate(fields):
+            y=247+i*48
+            draw.text((50,y), label, font=_font(18,True), fill="#8dbdf1")
+            draw.text((319,y-2), value, font=_fit(draw,value,585,23,False), fill="#f0f8ff")
+            draw.line((50,y+32,910,y+32),fill="#254c78",width=1)
+        _panel(draw,(48,499,912,680))
+        for i,(label,key) in enumerate((("ULTIMA CONEXION","last_seen"),("ULTIMA IP","last_ip"),("MODELO","device_model"),("iOS","ios_version"))):
+            y=516+i*39
+            value=str(row.get(key) or "No registrado")
+            draw.text((69,y),label,font=_font(18,True),fill="#8dcaff")
+            draw.text((350,y),value,font=_fit(draw,value,532,22,False),fill="#eef8ff")
+        draw.text((48,700),"RS SYSTEMS  /  ACCESO PRIVADO OWNER",font=_font(17,True),fill="#7cb8eb")
+    image = io.BytesIO(_jpeg(picture))
+    image.name = "rs-owner.jpg"
+    return image
+
+
 async def rs_premium_menu(update, context):
     if not rs_premium_allowed(update,context):
         await update.effective_message.reply_text("🔒 Acceso reservado al propietario.")
@@ -2014,9 +2049,17 @@ async def rs_premium_menu(update, context):
         rows.append([InlineKeyboardButton("💎 Mis tarifas de prueba",callback_data="rsp:clientprice:"+str(update.effective_user.id),style="primary")])
     if testing: rows.append([InlineKeyboardButton("↩ Finalizar prueba",callback_data="rsp:testoff")])
     rows.append([InlineKeyboardButton("↩️ Volver",callback_data="rsp:home")])
-    await update.effective_message.reply_text(
-        "💎 <b>RS EXTERNAL IOS</b>\n<code>PREMIUM LICENSE STUDIO · V4</code>\n━━━━━━━━━━━━━━━━━━\n<b>"+rank+"</b>\n💳 Saldo: <b>"+money(db.user(update.effective_user.id)["balance_cents"])+"</b>\n━━━━━━━━━━━━━━━━━━\nLicencias privadas · 1 a 365 días",
-        parse_mode=ParseMode.HTML,reply_markup=InlineKeyboardMarkup(rows))
+    balance = money(db.user(update.effective_user.id)["balance_cents"])
+    caption = "💎 <b>RS EXTERNAL IOS</b>\n<code>PREMIUM LICENSE STUDIO · V4</code>\n━━━━━━━━━━━━━━━━━━\n<b>"+rank+"</b>\n💳 Saldo: <b>"+balance+"</b>\n━━━━━━━━━━━━━━━━━━\nLicencias privadas · 1 a 365 días"
+    markup = InlineKeyboardMarkup(rows)
+    if owner:
+        try:
+            await update.effective_message.reply_photo(rs_owner_card(balance=balance),caption=caption,
+                parse_mode=ParseMode.HTML,reply_markup=markup,protect_content=True)
+            return
+        except Exception:
+            log.warning("Owner card unavailable; using native menu")
+    await update.effective_message.reply_text(caption,parse_mode=ParseMode.HTML,reply_markup=markup)
     return
 
 
@@ -2043,7 +2086,16 @@ async def rs_premium_call(message, action, payload, owner_test=False):
             return True
         else:
             result=await asyncio.to_thread(rs_premium_request,"/manage",{"action":action,**payload})
-            await message.reply_text("✅ "+RS_PREMIUM_ACTIONS[action]+"\n"+rs_premium_summary(result),protect_content=True)
+            title = {"block":"Key bloqueada","unblock":"Key desbloqueada","reset":"HWID restablecido","info":"Detalle de licencia"}.get(action,RS_PREMIUM_ACTIONS[action])
+            receipt = "✅ "+title+"\n"+rs_premium_summary(result)
+            if "delegated_owner" not in payload:
+                receipt += "\n━━━━━━━━━━━━━━━━━━\n" + "\n".join(label+": "+str(result.get(key) or "No registrado") for label,key in (("Última conexión","last_seen"),("Última IP","last_ip"),("Dispositivo","device_model"),("iOS","ios_version")))
+                try:
+                    await message.reply_photo(rs_owner_card(row=result,action=action),caption=receipt,protect_content=True)
+                    return
+                except Exception:
+                    log.warning("Owner receipt image unavailable; sending text")
+            await message.reply_text(receipt,protect_content=True)
     except RSPremiumNotFound:
         rows=[[InlineKeyboardButton("🔎 Consultar mis keys" if "delegated_owner" in payload else "🔎 Consultar keys",callback_data="rsp:list",style="primary")]]
         if owner_test:
