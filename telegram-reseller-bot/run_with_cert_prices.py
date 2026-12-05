@@ -83,34 +83,11 @@ async def show_my_certificates(update, context) -> None:
             except Exception:
                 current = row
 
-        status = _status_label(str(current["status"] or "pending"))
-        device = str(current["device"] or "iphone").replace("iphone", "iPhone").replace("ipad", "iPad")
-        created = bot.format_date(current["created_at"]) if current["created_at"] else "Pendiente"
-        password = html.escape(str(current["p12_password"] or "Pendiente"))
-        name = html.escape(str(current["display_name"] or "Randy Certificate"))
-        udid = html.escape(str(current["udid"] or "Pendiente"))
-        plan = html.escape(str(current["plan_id"] or "—"))
-        order_code = html.escape(str(current["provider_order_code"] or "Preparando"))
-        url = _install_url(current)
-        buttons = None
-        if url:
-            label = "🌐 Abrir entrega privada" if current["status"] == "completed" else "🌐 Ver estado en la web"
-            buttons = InlineKeyboardMarkup([[InlineKeyboardButton(label, url=url)]])
-
-        await message.reply_text(
-            "╭─ <b>💎 CERTIFICADO DIGITAL</b>\n"
-            f"├ 🤖 Estado: <b>{status}</b>\n"
-            f"├ 👤 Nombre: <b>{name}</b>\n"
-            f"├ 🆔 UDID: <code>{udid}</code>\n"
-            f"├ 📱 Dispositivo: <b>{html.escape(device)}</b>\n"
-            f"├ 🧬 Plan: <b>#{plan}</b>\n"
-            f"├ 🗓️ Registrado: <b>{html.escape(created)}</b>\n"
-            f"├ 🛡️ Garantía estimada: <b>{html.escape(bot.HealthHandler._warranty(current))}</b>\n"
-            f"├ 🔐 P12: <code>{password}</code>\n"
-            f"╰ 🛰️ Orden: <code>{order_code}</code>",
-            parse_mode=ParseMode.HTML,
-            reply_markup=buttons,
-        )
+        if callable(getattr(bot, "send_certificate_status", None)):
+            await bot.send_certificate_status(context.bot, current, reply_markup=bot.certificate_file_buttons(current))
+        else:
+            await message.reply_text(bot.certificate_status_text(current), parse_mode=ParseMode.HTML,
+                                     reply_markup=bot.certificate_file_buttons(current))
 
 
 async def show_certificate_offer(update):
