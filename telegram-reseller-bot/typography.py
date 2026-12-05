@@ -12,6 +12,7 @@ from telegram import InlineKeyboardButton, InlineKeyboardMarkup, KeyboardButton,
 from telegram.ext import ExtBot
 from telegram.error import BadRequest
 from emoji_style import decorate_data, without_custom_icons
+from telegram_resilience import OutboundGate
 
 
 _TOKEN = re.compile(
@@ -104,6 +105,10 @@ def style_markup(markup):
 
 
 class DeveloperBot(ExtBot):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        object.__setattr__(self, "_outbound_gate", OutboundGate())
+
     async def _post(self, endpoint, data=None, **kwargs):
         if data and endpoint.lower() in {
             "sendmessage", "editmessagetext", "sendphoto", "sendvideo", "sendanimation",
@@ -118,11 +123,16 @@ class DeveloperBot(ExtBot):
                     data[field] = _within_limit(developer_text(original), original, limit)
             if data.get("reply_markup"):
                 data["reply_markup"] = style_markup(data["reply_markup"])
+        parent_post = super()._post
+        async def send(payload):
+            return await self._outbound_gate.call(
+                endpoint, lambda: parent_post(endpoint, payload, **kwargs)
+            )
         try:
-            return await super()._post(endpoint, data, **kwargs)
+            return await send(data)
         except BadRequest as exc:
             if data and any(word in str(exc).lower() for word in ("emoji", "icon")):
                 fallback = without_custom_icons(data)
                 if fallback != data:
-                    return await super()._post(endpoint, fallback, **kwargs)
+                    return await send(fallback)
             raise

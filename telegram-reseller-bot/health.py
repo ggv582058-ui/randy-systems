@@ -19,6 +19,7 @@ from urllib.parse import parse_qs, quote, urlsplit
 
 from telegram import Update
 from app_signing import app_open_url
+from telegram_resilience import UpdateTracker, WebhookBusy
 
 
 log = logging.getLogger("randy-webhook")
@@ -66,6 +67,7 @@ class BotHTTPServer(ThreadingHTTPServer):
         super().__init__(address, handler)
         self.event_loop = event_loop
         self.applications = {}
+        self.update_trackers = {}
         self.secrets = {}
         self.certificate_lookup = None
         self.certificate_download = None
@@ -77,6 +79,7 @@ class BotHTTPServer(ThreadingHTTPServer):
         self.udid_service = None
 
     def configure(self, applications: dict, secrets: dict[str, str]) -> None:
+        self.update_trackers = {path: UpdateTracker(self.event_loop) for path in applications}
         self.applications = applications
         self.secrets = secrets
 
@@ -618,8 +621,12 @@ document.getElementById('install')?.addEventListener('click',()=>{{const link={j
                 raise ValueError("Tamaño de actualización inválido")
             payload = json.loads(self.rfile.read(length))
             update = Update.de_json(payload, app.bot)
-            future = asyncio.run_coroutine_threadsafe(app.process_update(update), server.event_loop)
+            future = server.update_trackers[path].submit(update, app.process_update)
             future.result(timeout=20)
+        except (WebhookBusy, TimeoutError):
+            # Do not cancel or repeat an already accepted update when Telegram retries.
+            self.send_error(503)
+            return
         except Exception as exc:
             log.exception("No se pudo procesar el webhook: %s", exc)
             self.send_error(500)
