@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import html
 import io
+import json
 import os
 import re
 import time
@@ -17,7 +18,7 @@ from telegram.error import BadRequest
 
 import bot
 from app_signing import SigningError, ipa_info, sign_ipa
-from certificate_card import app_tile, file_icon
+from certificate_card import app_tile, file_icon, certificate_card
 
 log = bot.log
 APPS = {"gbox": "GBox", "esign": "ESign"}
@@ -45,12 +46,22 @@ async def send_status(tg_bot, order, reply_markup=None):
     for original, emoji_id, replacement in STATUS_ICONS:
         symbol, label = replacement.split(" ", 1)
         decorated = decorated.replace(original, f'<tg-emoji emoji-id="{emoji_id}">{symbol}</tg-emoji> {label}')
+    if order["status"] == "completed":
+        for caption in (decorated, plain):
+            try:
+                photo = io.BytesIO(certificate_card(order))
+                photo.name = "rs-certificate.jpg"
+                return await tg_bot.send_photo(order["user_id"], photo, caption=caption,
+                    parse_mode=ParseMode.HTML, reply_markup=reply_markup)
+            except BadRequest:
+                pass
+            except Exception:
+                log.warning("No se pudo renderizar tarjeta del certificado")
+                break
     try:
-        await tg_bot.send_message(order["user_id"], decorated, parse_mode=ParseMode.HTML, reply_markup=reply_markup)
-    except Exception as exc:
-        if decorated == plain or not any(word in str(exc).lower() for word in ("emoji", "entity", "parse")):
-            raise
-        await tg_bot.send_message(order["user_id"], plain, parse_mode=ParseMode.HTML, reply_markup=reply_markup)
+        return await tg_bot.send_message(order["user_id"], decorated, parse_mode=ParseMode.HTML, reply_markup=reply_markup)
+    except BadRequest:
+        return await tg_bot.send_message(order["user_id"], plain, parse_mode=ParseMode.HTML, reply_markup=reply_markup)
 
 
 def install_page(base: str, order, kind: str) -> str:
@@ -80,11 +91,11 @@ def _components(data):
 
 def delivery_menu(order):
     order_id = int(order["id"])
-    rows = [[bot.emoji_button("Obtener certificado", "get_certificate",
-        callback_data=f"certapp:replay:{order_id}")]]
+    rows = [[InlineKeyboardButton("📦 Obtener certificado", callback_data=f"certapp:replay:{order_id}", style="primary")]]
     base = os.getenv("RENDER_EXTERNAL_URL", os.getenv("WEBHOOK_BASE_URL", "")).rstrip("/")
     if base.startswith("https://") and order["install_token"]:
-        rows.append([InlineKeyboardButton("🌐 Mi certificado en la web", callback_data=f"certapp:web:{order_id}")])
+        rows.append([InlineKeyboardButton("🌐 Mi certificado en la web",
+            url=f"{base}/certificate/install/{order['install_token']}", style="primary")])
     return InlineKeyboardMarkup(rows)
 
 
@@ -172,17 +183,22 @@ def app_selector_menu(order, custom_icons=True):
         "Instalar GBox" if ready else "Firmar con GBox",
         **destination("gbox"),
         icon_custom_emoji_id=bot.certificate_emoji("gbox") if custom_icons else None,
-        style="success" if custom_icons else None,
+        style="success",
     )]]
     if base.startswith("https://") and order["install_token"]:
-        rows.append([InlineKeyboardButton("🌐 Mi certificado en la web", callback_data=f"certapp:web:{order_id}")])
+        rows.append([InlineKeyboardButton("🌐 Mi certificado en la web", url=f"{base}/certificate/install/{order['install_token']}", style="primary")])
     return InlineKeyboardMarkup(rows)
 
 
 async def send_app_selector(tg_bot, order):
-    text = ("<b>GBox · Instalación privada</b>\n"
-            "Toca Firmar con GBox para preparar la aplicación con tu certificado.")
-    logo = (Path(__file__).resolve().parent / "gbox-logo.jpg").read_bytes()
+    signed = bot.db.signed_certificate_app(int(order["id"]), "gbox")
+    text = (f"✅ <b>GBox v{html.escape(str(signed['version']))} lista para instalar</b>\nToca Instalar GBox y confirma cuando iOS lo solicite." if signed else "<b>GBox · Instalación privada</b>\nToca Firmar con GBox para preparar la aplicación con tu certificado.")
+    logo = bot.db.certificate_logo("gbox")
+    if not logo:
+        try:
+            logo = (Path(__file__).resolve().parent / "gbox-logo.jpg").read_bytes()
+        except OSError:
+            logo = None
     def picture():
         stream = io.BytesIO(app_tile(logo, "GBox"))
         stream.name = "gbox-card.jpg"
@@ -211,8 +227,20 @@ async def deliver(tg_bot, order):
         return
     _busy.add(order_id)
     try:
-        await send_status(tg_bot, order, reply_markup=delivery_menu(order))
+        current = bot.db.certificate_order(order_id, order["user_id"])
+        if not current or current["status"] != "completed" or current["delivered_at"]:
+            return
+        await send_status(tg_bot, current, reply_markup=delivery_menu(current))
         bot.db.mark_certificate_delivered(order_id)
+        saved = bot.db.private_setting(f"certificate_wait:{order_id}")
+        if saved:
+            try:
+                target = json.loads(saved)
+                await tg_bot.delete_message(chat_id=target["chat_id"], message_id=target["message_id"])
+            except Exception:
+                log.debug("No se pudo retirar la tarjeta de espera %s", order_id)
+            finally:
+                bot.db.set_private_setting(f"certificate_wait:{order_id}", "")
         _retry_after.pop(order_id, None)
     except Exception as exc:
         log.warning("No se pudo avisar del certificado %s: %s", order_id, exc)
@@ -246,12 +274,12 @@ async def certificate_callback(update, context):
         if not base.startswith("https://"):
             await query.answer("Enlace privado no disponible", show_alert=True)
             return
-        await query.answer()
-        await query.message.reply_text("🔐 <b>RANDY MOD / ACCESO PRIVADO</b>\nAbre tu certificado, descarga tus archivos o instala GBox. No compartas tu enlace.",
-            parse_mode=ParseMode.HTML, reply_markup=InlineKeyboardMarkup([
-                [InlineKeyboardButton("🌐 Abrir mi certificado", url=f"{base}/certificate/install/{order['install_token']}")],
-                [InlineKeyboardButton("📦 Descargar ZIP", url=f"{base}/certificate/download/{order['install_token']}")],
-            ]))
+        await query.answer("Enlace actualizado. Toca Mi certificado en la web.")
+        try:
+            await query.message.edit_reply_markup(reply_markup=delivery_menu(order))
+        except BadRequest as exc:
+            if "not modified" not in str(exc).lower():
+                raise
         return
     if action.startswith("sign_") and action[5:] in APPS:
         kind = action[5:]
@@ -311,6 +339,11 @@ async def certificate_callback(update, context):
         await send_app_selector(context.bot, order)
         return
     if action == "replay":
+        if order_id in _busy or time.monotonic() < _retry_after.get(order_id, 0):
+            await query.answer("Tu entrega ya se está preparando. Intenta luego.", show_alert=True)
+            return
+        _busy.add(order_id)
+        _retry_after[order_id] = time.monotonic() + 30
         await query.answer("Enviando tu certificado…")
         try:
             await send_files(context.bot, order)
@@ -319,6 +352,8 @@ async def certificate_callback(update, context):
             log.warning("No se pudo reenviar la entrega completa del pedido %s: %s", order_id, exc)
             await query.message.reply_text("No pude reenviar los archivos. Abre tu página privada para descargarlos.",
                                            reply_markup=delivery_menu(order))
+        finally:
+            _busy.discard(order_id)
         return
     if action in ("import_gbox", "import_esign"):
         kind = action.split("_", 1)[1]
