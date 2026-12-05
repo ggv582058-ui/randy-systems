@@ -1691,6 +1691,9 @@ RS_PREMIUM_ACTIONS = {"create":"Crear key","reset":"Reset HWID","block":"Bloquea
 class RSPremiumError(Exception):
     pass
 
+class RSPremiumNotFound(RSPremiumError):
+    pass
+
 class RSPremiumNoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, *args, **kwargs):
         return None
@@ -1708,7 +1711,9 @@ def rs_premium_request(path, payload):
             raise RSPremiumError("Respuesta inválida. Comprueba el panel antes de repetir.")
         return result
     except urllib.error.HTTPError as exc:
-        raise RSPremiumError({400:"Datos inválidos.",401:"Token de integración rechazado.",404:"Licencia o ruta no encontrada."}.get(exc.code,"API HTTP "+str(exc.code)+". Comprueba el panel antes de repetir.")) from None
+        if exc.code == 404 and path == "/manage":
+            raise RSPremiumNotFound("Licencia no encontrada en el ámbito autorizado.") from None
+        raise RSPremiumError({400:"Datos inválidos.",401:"Token de integración rechazado.",404:"Ruta de API no disponible."}.get(exc.code,"API HTTP "+str(exc.code)+". Comprueba el panel antes de repetir.")) from None
     except (OSError,ValueError):
         raise RSPremiumError("API no disponible o resultado incierto. Comprueba el panel antes de repetir.") from None
 
@@ -1974,7 +1979,8 @@ async def rs_premium_scoped_call(update,context,action,payload):
             if qty>1: child["label"]=child["label"][:110]+" #"+str(i).zfill(2)
             if not await rs_premium_call(update.effective_message,action,child): break
         return
-    await rs_premium_call(update.effective_message,action,payload)
+    await rs_premium_call(update.effective_message,action,payload,
+        owner_test=rs_premium_is_owner(update,context) and rs_mini2_owner_test(db.user(update.effective_user.id)))
 
 
 def rs_premium_summary(row):
@@ -2014,7 +2020,7 @@ async def rs_premium_menu(update, context):
     return
 
 
-async def rs_premium_call(message, action, payload):
+async def rs_premium_call(message, action, payload, owner_test=False):
     try:
         if action in ("list","status"):
             result=await asyncio.to_thread(rs_premium_request,"/list",payload)
@@ -2038,6 +2044,16 @@ async def rs_premium_call(message, action, payload):
         else:
             result=await asyncio.to_thread(rs_premium_request,"/manage",{"action":action,**payload})
             await message.reply_text("✅ "+RS_PREMIUM_ACTIONS[action]+"\n"+rs_premium_summary(result),protect_content=True)
+    except RSPremiumNotFound:
+        rows=[[InlineKeyboardButton("🔎 Consultar mis keys" if "delegated_owner" in payload else "🔎 Consultar keys",callback_data="rsp:list",style="primary")]]
+        if owner_test:
+            rows.append([InlineKeyboardButton("↩ Finalizar prueba · Panel Owner",callback_data="rsp:testoff")])
+            explanation="En modo prueba solo puedes gestionar las keys compradas desde Mini Admin 2. Para gestionar keys del administrador, finaliza la prueba y vuelve a seleccionar la operación."
+        elif "delegated_owner" in payload:
+            explanation="Comprueba la key o su ID en tu historial. Solo puedes gestionar licencias de tu cuenta."
+        else:
+            explanation="Comprueba la key completa o su ID en el listado de licencias."
+        await message.reply_text("⚠️ Licencia no encontrada.\n"+explanation+"\nNo se confirmó ningún cambio.",reply_markup=InlineKeyboardMarkup(rows),protect_content=True)
     except RSPremiumError as exc:
         await message.reply_text("⚠️ "+str(exc))
     except Exception:
@@ -2309,6 +2325,8 @@ async def rs_premium_callback(update,context):
         prompt={"create":"Selecciona la vigencia y escribe el nombre de la key.",
                 "extend":"Escribe DÍAS KEY_O_ID. Ejemplo: 30 RSR-...",
                 "list":"Busca por nombre, ID o key completa. Envía * para ver tus últimas licencias."}.get(action,"Envía la key completa o el ID de la licencia.")
+        if action in ("list","info","reset","block","unblock","extend") and not rs_premium_global(update,context):
+            prompt+="\nSolo licencias propias. Puedes consultar tus keys enviando * en Consultar keys."
         await q.message.reply_text(prompt,reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("Cancelar",callback_data="rsp:cancel")]]),protect_content=True)
 
 async def rs_premium_input(update,context,text):
