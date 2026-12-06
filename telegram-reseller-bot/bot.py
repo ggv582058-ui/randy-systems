@@ -1992,16 +1992,31 @@ def rs_premium_summary(row):
 
 def rs_owner_card(balance=None, row=None, action="info"):
     from certificate_card import _crystal, _font, _fit, _panel, _jpeg
-    picture, draw = _crystal(960, 320 if row is None else 735)
-    draw.text((48, 42), "RS  /  PREMIUM LICENSE STUDIO", font=_font(25, True), fill="#80ceff")
-    draw.text((48, 88), "PANEL OWNER" if row is None else {"block":"KEY BLOQUEADA","unblock":"KEY DESBLOQUEADA","reset":"HWID RESTABLECIDO","info":"DETALLE DE LICENCIA"}.get(action,"LICENCIA RS"), font=_font(38, True), fill="white")
-    draw.line((48, 145, 912, 145), fill="#49baff", width=2)
+    height = 460 if row is None else 735
+    picture, draw = _crystal(960, height)
+    # Faceted sapphire corners, independent of Telegram's message theme.
+    for x, y, dx, dy in ((15,15,1,1),(944,15,-1,1),(15,height-16,1,-1),(944,height-16,-1,-1)):
+        def p(a,b): return (x+a*dx,y+b*dy)
+        draw.polygon([p(0,0),p(104,0),p(38,42),p(0,108)],fill="#144ba8")
+        draw.polygon([p(0,0),p(38,42),p(0,68)],fill="#49c9ff")
+        draw.polygon([p(38,42),p(104,0),p(69,75)],fill="#0a2b70")
+        draw.line([p(104,0),p(38,42),p(0,108)],fill="#a8efff",width=3)
+        draw.line([p(0,0),p(69,75)],fill="#3e9eff",width=2)
     if row is None:
-        _panel(draw, (48, 174, 912, 268))
-        draw.text((74, 189), "SALDO DISPONIBLE", font=_font(20, True), fill="#9dc9f0")
-        draw.text((74, 219), str(balance), font=_font(31, True), fill="white")
-        draw.text((48, 286), "OWNER  /  EMISION GRATUITA  /  1 A 365 DIAS", font=_font(17, True), fill="#8ac8ff")
+        draw.rounded_rectangle((48,45,212,205),radius=30,fill="#071e42",outline="#57c6ff",width=3)
+        draw.text((130,125),"RS",anchor="mm",font=_font(67,True),fill="#a9e8ff",stroke_width=1,stroke_fill="#2069c4")
+        draw.text((239,55),"RANDY MOD",font=_font(24,True),fill="#86cbff")
+        draw.text((239,94),"PREMIUM LICENSE",font=_font(41,True),fill="#f1f9ff")
+        draw.text((239,145),"STUDIO  /  OWNER",font=_font(30,True),fill="#74c8ff")
+        draw.line((48,228,912,228),fill="#49baff",width=3)
+        _panel(draw,(48,250,912,347))
+        draw.text((75,266),"ACCESO ADMINISTRATIVO PRIVADO",font=_font(23,True),fill="#a1d8ff")
+        draw.text((75,304),"Emisión gratuita  ·  1 a 365 días",font=_font(28,True),fill="white")
+        draw.text((48,389),"CREAR  /  CONSULTAR  /  RESET  /  BLOQUEAR",font=_font(21,True),fill="#8ac8ff")
     else:
+        draw.text((48, 42), "RS  /  PREMIUM LICENSE STUDIO", font=_font(25, True), fill="#80ceff")
+        draw.text((48, 88), {"block":"KEY BLOQUEADA","unblock":"KEY DESBLOQUEADA","reset":"HWID RESTABLECIDO","info":"DETALLE DE LICENCIA"}.get(action,"LICENCIA RS"), font=_font(38, True), fill="white")
+        draw.line((48, 145, 912, 145), fill="#49baff", width=2)
         expiry = int(row["expires_at"])
         remaining = max(0, (expiry - int(datetime.now(timezone.utc).timestamp()) + 86399) // 86400)
         status = {"blocked":"BLOQUEADA","active":"ACTIVA","expired":"VENCIDA"}.get(row.get("status"),"NO DISPONIBLE")
@@ -2038,13 +2053,13 @@ async def rs_premium_menu(update, context):
     rows=[
         [InlineKeyboardButton("🔑 Crear keys",callback_data="rsp:create",style="primary")],
         [InlineKeyboardButton("🔎 Consultar keys",callback_data="rsp:list",style="primary"),InlineKeyboardButton("🔄 Reset HWID",callback_data="rsp:reset",style="primary")],
-        [InlineKeyboardButton("🔒 Bloquear",callback_data="rsp:block",style="danger"),InlineKeyboardButton("🔓 Desbloquear",callback_data="rsp:unblock")],
+        [InlineKeyboardButton("🔒 Bloquear",callback_data="rsp:block",style="danger"),InlineKeyboardButton("🔓 Desbloquear",callback_data="rsp:unblock",style="success")],
     ]
     if not owner:
         rows.append([InlineKeyboardButton("📦 Historial de compras",callback_data="rsp:orders",style="primary")])
     else:
         rows.append([InlineKeyboardButton("💎 Tarifas por revendedor",callback_data="rsp:pricing",style="primary")])
-        rows.append([InlineKeyboardButton("🧪 Probar Mini Admin 2",callback_data="rsp:teston")])
+        rows.append([InlineKeyboardButton("🧪 Probar Mini Admin 2",callback_data="rsp:teston",style="primary")])
     if testing and rs_premium_is_owner(update,context):
         rows.append([InlineKeyboardButton("💎 Mis tarifas de prueba",callback_data="rsp:clientprice:"+str(update.effective_user.id),style="primary")])
     if testing: rows.append([InlineKeyboardButton("↩ Finalizar prueba",callback_data="rsp:testoff")])
@@ -2054,11 +2069,13 @@ async def rs_premium_menu(update, context):
     markup = InlineKeyboardMarkup(rows)
     if owner:
         try:
-            await update.effective_message.reply_photo(rs_owner_card(balance=balance),caption=caption,
-                parse_mode=ParseMode.HTML,reply_markup=markup,protect_content=True)
+            # The decorative header contains no credentials or customer data.
+            # Protected media can appear blank in iOS screenshots.
+            await update.effective_message.reply_photo(rs_owner_card(),caption="👑 <b>PANEL OWNER · RS CRYSTAL V5</b>\n💳 Saldo: <b>"+balance+"</b>\nSelecciona una operación.",
+                parse_mode=ParseMode.HTML,reply_markup=markup,protect_content=False)
             return
         except Exception:
-            log.warning("Owner card unavailable; using native menu")
+            log.exception("Owner card unavailable; using native menu")
     await update.effective_message.reply_text(caption,parse_mode=ParseMode.HTML,reply_markup=markup)
     return
 
