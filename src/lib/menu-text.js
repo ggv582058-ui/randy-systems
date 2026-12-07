@@ -2,7 +2,7 @@ import { getCommandGuide } from './command-guide.js'
 const clean = value => String(value || 'Usuario').replace(/[\r\n*_\u0060~\u0000-\u001f]/g,' ').slice(0,40)
 const line='━━━━━━ ◈ ━━━━━━'
 const title='*𝗥𝗔𝗡𝗗𝗬 // 𝗦𝗬𝗦𝗧𝗘𝗠𝗦*'
-const subtitle='💠 ᴄʀʏsᴛᴀʟ ʙʟᴜᴇ / ᴅᴇᴠ ᴇᴅɪᴛɪᴏɴ'
+const subtitle='💜 ᴄʏʙᴇʀ ᴘᴜʀᴘʟᴇ / ᴅᴇᴠ ᴇᴅɪᴛɪᴏɴ'
 const footer=['⌬ *𝗥𝗦 𝗗𝗘𝗩𝗘𝗟𝗢𝗣𝗠𝗘𝗡𝗧*','  ᴄʀᴇᴀᴛᴇᴅ ʙʏ ʀᴀɴᴅʏ © 2026']
 const modules={
  stickers:['STICKER STUDIO','Multimedia y edición'],
