@@ -1,9 +1,9 @@
-import { renderCyberPurpleCover } from '../lib/cyber-purple.js'
+import { renderCyberPurpleCover, renderCyberPurpleIndex } from '../lib/cyber-purple.js'
 import { renderModuleGuide } from '../lib/module-guide.js'
 import { getCommandGuide } from '../lib/command-guide.js'
 import { normalizeCommand } from '../lib/utils.js'
 import axios from 'axios'
-import { mainMenu, categoryMenu, allCommandsMenu, normalizeCategory, commandCategory } from '../menus.js'
+import { mainMenu, categoryMenu, allCommandsMenu, normalizeCategory, commandCategory, categories } from '../menus.js'
 import { config } from '../config.js'
 import { formatUptime } from '../lib/utils.js'
 
@@ -39,6 +39,10 @@ async function menuPicture(sock) {
 export const generalCommands = {
   menu: async ctx => {
     const category = normalizeCategory(ctx.argText)
+    if (category === 'visual') {
+      try { return await ctx.sock.sendMessage(ctx.jid,{image:await renderCyberPurpleIndex(categories,config.prefix),caption:'💜 RS // CYBER PURPLE · Índice gráfico. Escribe '+config.prefix+'menu para copiar los comandos.'},{quoted:ctx.msg}) }
+      catch(error){ console.warn('RS visual index:',error?.message); return ctx.reply(mainMenu({name:ctx.msg.pushName,isAdmin:ctx.isAdmin,isOwner:ctx.isOwner})) }
+    }
     if (category === 'todos') return ctx.reply(allCommandsMenu())
     if (category) {
       const m = categoryMenu(category)
