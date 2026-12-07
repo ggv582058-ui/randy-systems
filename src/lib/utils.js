@@ -38,13 +38,19 @@ export function quotedParticipant(msg) {
   return ctx?.participant || null
 }
 
+export function normalizeCommand(value = '') {
+  return String(value).trim().toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+}
+
+const commandAliases = Object.freeze({ memu: 'menu', wm: 'swm', nomegp: 'subject', descgp: 'desc', anticontato: 'anticontacto', anticalogo: 'anticatalogo' })
+
 export function parseCommand(text, prefix) {
   if (!text?.startsWith(prefix)) return null
   const body = text.slice(prefix.length).trim()
   if (!body) return null
   const [raw, ...args] = body.split(/\s+/)
   return {
-    command: raw.toLowerCase(),
+    command: Object.hasOwn(commandAliases, normalizeCommand(raw)) ? commandAliases[normalizeCommand(raw)] : normalizeCommand(raw),
     args,
     argText: args.join(' ')
   }

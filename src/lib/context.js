@@ -8,13 +8,13 @@ import { buildQuotedMediaEnvelope } from './quoted-media.js'
 const GROUP_METADATA_COMMANDS = new Set([
   'menu',
   'admins', 'tagall', 'hidetag', 'kick', 'add', 'promote', 'demote',
-  'link', 'revoke', 'subject', 'desc', 'open', 'close', 'groupinfo', 'ver'
+  'link', 'revoke', 'subject', 'desc', 'open', 'close', 'groupinfo', 'ver', 'rmfotogp', 'requestgp-list', 'requestgp'
 ])
 
 // Role-changing commands must fetch fresh permissions, not a cached admin list.
 const GROUP_ADMIN_ACTIONS = new Set([
   'kick', 'add', 'promote', 'demote', 'link', 'revoke',
-  'subject', 'desc', 'open', 'close'
+  'subject', 'desc', 'open', 'close', 'rmfotogp', 'requestgp-list', 'requestgp'
 ])
 
 const GROUP_METADATA_TTL_MS = 30_000

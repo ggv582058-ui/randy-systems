@@ -78,6 +78,33 @@ export const groupCommands = {
   desc: async ctx => { if (guard(ctx, true)) return; if (!ctx.argText) return ctx.reply('Uso: .desc Nueva descripción'); await ctx.sock.groupUpdateDescription(ctx.jid, ctx.argText); return ctx.reply('✅ Descripción actualizada.') },
   open: async ctx => { if (guard(ctx, true)) return; await ctx.sock.groupSettingUpdate(ctx.jid, 'not_announcement'); return ctx.reply('🔓 Grupo abierto.') },
   close: async ctx => { if (guard(ctx, true)) return; await ctx.sock.groupSettingUpdate(ctx.jid, 'announcement'); return ctx.reply('🔒 Grupo cerrado.') },
+  rmfotogp: async ctx => {
+    if (guard(ctx,true)) return
+    if (typeof ctx.sock.removeProfilePicture !== 'function') return ctx.reply('WhatsApp no ofrece esta acción en la sesión actual.')
+    await ctx.sock.removeProfilePicture(ctx.jid)
+    return ctx.reply('🛡️ *RS ADMIN*\nFoto del grupo eliminada.')
+  },
+  'requestgp-list': async ctx => {
+    if (guard(ctx,true)) return
+    if (typeof ctx.sock.groupRequestParticipantsList !== 'function') return ctx.reply('Solicitudes no disponibles en esta sesión.')
+    const rows = await ctx.sock.groupRequestParticipantsList(ctx.jid)
+    if (!Array.isArray(rows)) return ctx.reply('No se pudo verificar la lista de solicitudes.')
+    const ids = rows.map(row => row.jid || row.id).filter(id => typeof id === 'string' && /^\d+(?::\d+)?@(lid|s\.whatsapp\.net)$/.test(id))
+    return ctx.sock.sendMessage(ctx.jid,{text:'🛡️ *RS ADMIN · SOLICITUDES*\nPendientes: '+ids.length+'\n'+ids.slice(0,30).map(id=>'› @'+jidToNumber(id)).join('\n')+'\nUsa .requestgp -a o -r @usuario',mentions:ids.slice(0,30)},{quoted:ctx.msg})
+  },
+  requestgp: async ctx => {
+    if (guard(ctx,true)) return
+    const action = ctx.args[0] === '-a' ? 'approve' : ctx.args[0] === '-r' ? 'reject' : null
+    const target = ctx.getTargetJid()
+    if (!action || !target) return ctx.reply('Uso: .requestgp -a @usuario o .requestgp -r @usuario')
+    if (typeof ctx.sock.groupRequestParticipantsUpdate !== 'function' || typeof ctx.sock.groupRequestParticipantsList !== 'function') return ctx.reply('Solicitudes no disponibles en esta sesión.')
+    const rows = await ctx.sock.groupRequestParticipantsList(ctx.jid)
+    const pending = Array.isArray(rows) && rows.some(row => (row.jid || row.id) === target)
+    if (!pending) return ctx.reply('No encontré una solicitud pendiente de ese usuario.')
+    const result = await ctx.sock.groupRequestParticipantsUpdate(ctx.jid,[target],action)
+    if (!Array.isArray(result) || !result.some(row => ['200','201'].includes(String(row.status)))) return ctx.reply('WhatsApp no confirmó la acción.')
+    return ctx.reply('🛡️ *RS ADMIN*\nSolicitud '+(action==='approve'?'aceptada.':'rechazada.'))
+  },
   groupinfo: async ctx => { if (needGroup(ctx)) return; const m = ctx.groupMetadata; return ctx.reply(`👥 *${m?.subject || 'Grupo'}*\nMiembros: ${m?.participants?.length || 0}\nID: ${ctx.jid}\nDesc: ${m?.desc || 'Sin descripción'}`) },
   grupo: async ctx => ctx.reply(config.groupLink || 'No hay grupo configurado.')
 }

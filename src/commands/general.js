@@ -1,5 +1,5 @@
 import axios from 'axios'
-import { mainMenu, categoryMenu, allCommandsMenu } from '../menus.js'
+import { mainMenu, categoryMenu, allCommandsMenu, normalizeCategory } from '../menus.js'
 import { config } from '../config.js'
 import { formatUptime } from '../lib/utils.js'
 
@@ -34,12 +34,12 @@ async function menuPicture(sock) {
 
 export const generalCommands = {
   menu: async ctx => {
-    const category = ctx.args[0]?.toLowerCase()
+    const category = normalizeCategory(ctx.argText)
     if (category === 'todos') return ctx.reply(allCommandsMenu())
-    if (category) { const m = categoryMenu(category); if (m) return ctx.reply(m) }
+    if (category) { const m = categoryMenu(category); return ctx.reply(m || '💎 *RS SYSTEMS*\nCategoría no encontrada. Usa ' + config.prefix + 'menu para explorar los módulos.') }
     const name = ctx.msg.pushName || 'Usuario'
     const caption = mainMenu({ name, number: ctx.senderNumber, isAdmin: ctx.isAdmin, isOwner: ctx.isOwner })
-    try { return await ctx.sock.sendMessage(ctx.jid, { image: await menuPicture(ctx.sock), caption, mentions: [ctx.sender] }, { quoted: ctx.msg }) } catch (error) { console.warn('Menu image failed:', error?.message); return ctx.reply(caption) }
+    return ctx.reply(caption)
   },
   guiasonido: async ctx => ctx.reply('🔊 *𝗦𝗧𝗜𝗖𝗞𝗘𝗥 𝗦𝗢𝗨𝗡𝗗 • GUÍA*\n━━━━━━━━━━━━━━━━\n1. Abre un chat y el apartado de stickers.\n2. Pulsa Crear sticker y elige una foto o video.\n3. Toca el icono de ondas de sonido.\n4. Graba o selecciona un audio y recorta hasta 5 segundos.\n5. Guarda y envía el sticker.\n━━━━━━━━━━━━━━━━\nDisponible si tu versión de WhatsApp muestra esa opción. El comando .sa sigue en pruebas para audio nativo.'),
   comandos: async ctx => ctx.reply(allCommandsMenu()),
