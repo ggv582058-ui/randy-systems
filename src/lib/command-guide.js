@@ -1,4 +1,13 @@
 const entries = [
+ ['hd','Mejora nitidez y contraste; no recupera detalle perdido.','Responde a una imagen con .hd'],
+ ['gris','Convierte una imagen a blanco y negro.','Responde con .gris'],
+ ['espejo','Invierte horizontalmente una imagen.','Responde con .espejo'],
+ ['rotar','Gira una imagen 90, 180 o 270 grados.','Responde con .rotar 90'],
+ ['blur','Desenfoca toda la imagen.','Responde con .blur 5 (1 a 20)'],
+ ['png','Convierte a PNG y envía como archivo.','Responde con .png'],
+ ['jpg','Convierte a JPEG y envía como archivo.','Responde con .jpg'],
+ ['miembros','Cuenta miembros y administradores del grupo.','.miembros'],
+ ['reglas','Muestra la descripción del grupo.','.reglas'],
  ['sticker s','Convierte una foto o video corto en sticker.','Responde a una foto o video de hasta 8 s.'],
  ['sa s2 saudio stickeraudio','Crea un sticker con audio integrado (experimental).','Responde a un video con sonido de hasta 8 s.'],
  ['cl','Copia un sticker con tu nombre como pack y RS como autor.','Responde a un sticker.'],

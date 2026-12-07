@@ -10,7 +10,12 @@ import { downloadCommands } from './downloads.js'
 import { ownerCommands } from './owner.js'
 import { premiumCommands } from './premium.js'
 
+import { photoCommands } from './photo-lab.js'
+import { extraCommands } from './extra.js'
+
 export const commands = {
+  ...photoCommands,
+  ...extraCommands,
   ...generalCommands,
   ...toolCommands,
   ...mediaCommands,

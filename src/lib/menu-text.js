@@ -19,7 +19,7 @@ const hints={sa:'Video con audio · experimental',wm:'Nombre | Autor',swm:'Nombr
 const code=value=>'\u0060'+value+'\u0060'
 const pad=n=>String(n).padStart(2,'0')
 const tech=value=>String(value).replace(/[A-Z]/g,c=>String.fromCodePoint(0x1D670+c.charCodeAt(0)-65))
-const featured={stickers:['s','wm','sa'],descargas:['play','ig','tt'],grupos:['admins','kick','requestgp-list'],ia:['ia','resumir','traducir'],herramientas:['qr','resize','calc'],social:['perfil','owner'],anime:['kiss','hug','dance'],diversion:['trivia','ahorcado','ship'],general:['ping','estado','botinfo']}
+const featured={stickers:['s','wm','sa'],descargas:['play','ig','tt'],grupos:['admins','kick','requestgp-list'],ia:['ia','resumir','traducir'],herramientas:['hd','qr','resize'],social:['perfil','owner'],anime:['kiss','hug','dance'],diversion:['trivia','ahorcado','ship'],general:['ping','estado','botinfo']}
 const quick=(key,prefix,list)=> (featured[key]||[]).filter(c=>list.includes(c)).map(c=>code(prefix+c)).join(' · ')
 export function renderMainText(profile,prefix,categories,labels,clock){
  const rank=profile.isOwner?'👑 OWNER':profile.isAdmin?'🛡️ ADMIN':'MEMBER'
