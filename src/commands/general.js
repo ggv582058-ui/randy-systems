@@ -43,8 +43,14 @@ export const generalCommands = {
     }
     const name = ctx.msg.pushName || 'Usuario'
     const caption = mainMenu({ name, number: ctx.senderNumber, isAdmin: ctx.isAdmin, isOwner: ctx.isOwner })
-    try { return await ctx.sock.sendMessage(ctx.jid, {image: await menuPicture(ctx.sock), caption}, {quoted:ctx.msg}) }
-    catch(error) { console.warn('RS menu art:',error?.message); return ctx.reply(caption) }
+    // Keep the full native text even when the image caption would exceed the limit.
+    if (caption.length > 1000) {
+      try { await ctx.sock.sendMessage(ctx.jid,{image:await menuPicture(ctx.sock),caption:'💠 RANDY SYSTEMS · OFFICIAL OWNER: Randy'},{quoted:ctx.msg}) }
+      catch(error){ console.warn('RS menu cover:',error?.message) }
+      return ctx.reply(caption)
+    }
+    try { return await ctx.sock.sendMessage(ctx.jid,{image:await menuPicture(ctx.sock),caption},{quoted:ctx.msg}) }
+    catch(error){ console.warn('RS menu cover:',error?.message); return ctx.reply(caption) }
   },
   guiasonido: async ctx => ctx.reply('🔊 *𝗦𝗧𝗜𝗖𝗞𝗘𝗥 𝗦𝗢𝗨𝗡𝗗 • GUÍA*\n━━━━━━━━━━━━━━━━\n1. Abre un chat y el apartado de stickers.\n2. Pulsa Crear sticker y elige una foto o video.\n3. Toca el icono de ondas de sonido.\n4. Graba o selecciona un audio y recorta hasta 5 segundos.\n5. Guarda y envía el sticker.\n━━━━━━━━━━━━━━━━\nDisponible si tu versión de WhatsApp muestra esa opción. El comando .sa sigue en pruebas para audio nativo.'),
   comandos: async ctx => ctx.reply(allCommandsMenu()),

@@ -17,6 +17,7 @@ const labels = { stickers: '🎨 STICKER STUDIO', descargas: '🎧 MEDIA CENTER'
 const aliases = { sticker:'stickers', media:'descargas', descargas:'descargas', admin:'grupos', administracion:'grupos', grupo:'grupos', inteligencia:'ia', ai:'ia', utilidades:'herramientas', entretenimiento:'diversion', juegos:'diversion', sistema:'general', todo:'todos', all:'todos' }
 export function normalizeCategory(name = '') {
   const key = normalizeCommand(name)
+  if (/^\d{1,2}$/.test(key)) return Object.keys(categories)[Number(key)-1] || key
   return Object.hasOwn(aliases,key) ? aliases[key] : key
 }
 import { renderMainText, renderCategoryText } from './lib/menu-text.js'
