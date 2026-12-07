@@ -1,6 +1,9 @@
-import { renderCyberPurpleCover } from '../lib/cyber-purple.js'
+import { renderCrystalBlueCover } from '../lib/crystal-blue.js'
+import { renderModuleGuide } from '../lib/module-guide.js'
+import { getCommandGuide } from '../lib/command-guide.js'
+import { normalizeCommand } from '../lib/utils.js'
 import axios from 'axios'
-import { mainMenu, categoryMenu, allCommandsMenu, normalizeCategory } from '../menus.js'
+import { mainMenu, categoryMenu, allCommandsMenu, normalizeCategory, commandCategory } from '../menus.js'
 import { config } from '../config.js'
 import { formatUptime } from '../lib/utils.js'
 
@@ -40,24 +43,36 @@ export const generalCommands = {
     if (category) {
       const m = categoryMenu(category)
       if (!m) return ctx.reply('💎 *RS SYSTEMS*\nCategoría no encontrada. Usa ' + config.prefix + 'menu para explorar los módulos.')
+      try { await ctx.sock.sendMessage(ctx.jid,{image:await renderModuleGuide(category),caption:'💠 RS SYSTEMS · CRYSTAL BLUE'},{quoted:ctx.msg}) }
+      catch(error){ console.warn('RS module cover:',error?.message) }
       return ctx.reply(m)
     }
     const name = ctx.msg.pushName || 'Usuario'
     const caption = mainMenu({ name, number: ctx.senderNumber, isAdmin: ctx.isAdmin, isOwner: ctx.isOwner })
     // Keep the full native text even when the image caption would exceed the limit.
     if (caption.length > 1000) {
-      try { await ctx.sock.sendMessage(ctx.jid,{image:await renderCyberPurpleCover(await menuPicture(ctx.sock)),caption:'💜 RS SYSTEMS · CYBER PURPLE'},{quoted:ctx.msg}) }
+      try { await ctx.sock.sendMessage(ctx.jid,{image:await renderCrystalBlueCover(await menuPicture(ctx.sock)),caption:'💠 RS SYSTEMS · CRYSTAL BLUE'},{quoted:ctx.msg}) }
       catch(error){ console.warn('RS menu cover:',error?.message) }
       return ctx.reply(caption)
     }
-    try { return await ctx.sock.sendMessage(ctx.jid,{image:await renderCyberPurpleCover(await menuPicture(ctx.sock)),caption},{quoted:ctx.msg}) }
+    try { return await ctx.sock.sendMessage(ctx.jid,{image:await renderCrystalBlueCover(await menuPicture(ctx.sock)),caption},{quoted:ctx.msg}) }
     catch(error){ console.warn('RS menu cover:',error?.message); return ctx.reply(caption) }
   },
   guiasonido: async ctx => ctx.reply('🔊 *𝗦𝗧𝗜𝗖𝗞𝗘𝗥 𝗦𝗢𝗨𝗡𝗗 • GUÍA*\n━━━━━━━━━━━━━━━━\n1. Abre un chat y el apartado de stickers.\n2. Pulsa Crear sticker y elige una foto o video.\n3. Toca el icono de ondas de sonido.\n4. Graba o selecciona un audio y recorta hasta 5 segundos.\n5. Guarda y envía el sticker.\n━━━━━━━━━━━━━━━━\nDisponible si tu versión de WhatsApp muestra esa opción. El comando .sa sigue en pruebas para audio nativo.'),
   comandos: async ctx => ctx.reply(allCommandsMenu()),
   ping: async ctx => { const start = Date.now(); await Promise.resolve().then(() => ctx.react('⚡')).catch(() => {}); return ctx.reply(`⚡ *LATENCIA* · ${Date.now() - start} ms`) },
   botinfo: async ctx => ctx.reply(`🤖 *${config.botName}*\nPrefijo: ${config.prefix}\nRuntime: ${formatUptime(process.uptime())}\nMotor: Baileys\nGrupo: ${config.groupLink}`),
-  ayuda: async ctx => ctx.reply(`Usa *${config.prefix}menu* para ver las categorías.\nEjemplo: *${config.prefix}menu grupos*`),
+  ayuda: async ctx => {
+    const raw=normalizeCommand(ctx.args[0]||'')
+    const name=raw.startsWith(config.prefix)?raw.slice(config.prefix.length):raw
+    if(!name)return ctx.reply('💠 *RS VISUAL GUIDE*\nUsa '+config.prefix+'ayuda sticker o '+config.prefix+'ayuda qr para ver la ficha de un comando.')
+    const key=commandCategory(name),guide=getCommandGuide(name)
+    if(!key||!guide)return ctx.reply('Comando no encontrado. Usa '+config.prefix+'menu todos.')
+    const example=guide.example.replace(/(^|[\s/])\.(?=[a-z0-9])/gi,(_,lead)=>lead+config.prefix)
+    const body=['💠 *RS // COMMAND GUIDE*','━━━━━━ ◈ ━━━━━━','╭─ '+config.prefix+name,'├─ '+guide.description,'╰─ Uso: '+example,'👑 Owner: Randy','↳ '+config.prefix+'menu '+key].join('\n')
+    try{await ctx.sock.sendMessage(ctx.jid,{image:await renderModuleGuide(key,config.prefix+name),caption:body},{quoted:ctx.msg})}
+    catch(error){console.warn('RS command guide:',error?.message);return ctx.reply(body)}
+  },
   prefix: async ctx => ctx.reply(`Mi prefijo actual es: *${config.prefix}*`),
   estado: async ctx => ctx.reply('🟢 Bot conectado y operativo.'),
   uptime: async ctx => ctx.reply(`⏱️ Activo: ${formatUptime(process.uptime())}`),

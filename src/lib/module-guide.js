@@ -1,0 +1,13 @@
+import { moduleVisuals } from './command-guide.js'
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&apos;'}[c]))
+const text=(x,y,s,size,fill='#e6f6ff',weight=400)=>'<text x="'+x+'" y="'+y+'" font-family="DejaVu Sans,sans-serif" font-size="'+size+'" font-weight="'+weight+'" fill="'+fill+'">'+esc(s)+'</text>'
+export function moduleGuideSvg(key, command=''){
+ const module=Object.hasOwn(moduleVisuals,key)?moduleVisuals[key]:moduleVisuals.general
+ const [label,input,output,path]=module
+ const heading=command?command:label
+ return '<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="420" viewBox="0 0 1080 420"><defs><linearGradient id="bg" x2="1" y2="1"><stop stop-color="#020812"/><stop offset=".6" stop-color="#0d3555"/><stop offset="1" stop-color="#051424"/></linearGradient><linearGradient id="glass" x2="0" y2="1"><stop stop-color="#296288"/><stop offset="1" stop-color="#0b2036"/></linearGradient><pattern id="grid" width="36" height="36" patternUnits="userSpaceOnUse"><path d="M36 0H0V36" fill="none" stroke="#5cbfff" stroke-opacity=".13"/></pattern></defs><rect width="1080" height="420" fill="url(#bg)"/><rect width="1080" height="420" fill="url(#grid)"/><rect x="18" y="18" width="1044" height="384" rx="26" fill="none" stroke="#72ceff" stroke-width="2"/><rect x="42" y="48" width="220" height="220" rx="25" fill="url(#glass)" stroke="#a0e3ff" stroke-width="2"/><g transform="translate(0 0) translate(37 0) scale(1.0)" stroke="#a3edff" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" fill="none"><path d="'+path+'"/></g>'+text(69,241,'RS / MODULE',19,'#c9eeff',700)+text(294,76,'RANDY SYSTEMS  /  CRYSTAL BLUE',21,'#95d9ff',700)+text(294,140,heading,heading.length>24?30:44,'#f2fbff',800)+text(294,183,'VISUAL GUIDE   /   COMMAND PROTOCOL',20,'#a4cfe8',500)+'<rect x="294" y="211" width="302" height="65" rx="14" fill="url(#glass)" stroke="#79c7ff"/><rect x="662" y="211" width="352" height="65" rx="14" fill="url(#glass)" stroke="#79c7ff"/>'+text(312,251,input,23,'#ccefff',700)+text(680,251,output,23,'#ccefff',700)+'<path d="M607 244H650L637 231M650 244L637 257" stroke="#b4ecff" stroke-width="4" fill="none"/><path d="M42 304H1038" stroke="#6ec8ff" opacity=".65"/>'+text(48,345,'OFFICIAL OWNER: RANDY',22,'#d7f2ff',700)+text(48,375,'Los comandos y sus instrucciones están en el mensaje de texto.',18,'#a0c4de')+'</svg>'
+}
+export async function renderModuleGuide(key,command=''){
+ const {default:sharp}=await import('sharp')
+ return sharp(Buffer.from(moduleGuideSvg(key,command))).jpeg({quality:90,mozjpeg:true}).toBuffer()
+}

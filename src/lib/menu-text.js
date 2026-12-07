@@ -1,7 +1,8 @@
+import { getCommandGuide } from './command-guide.js'
 const clean = value => String(value || 'Usuario').replace(/[\r\n*_\u0060~\u0000-\u001f]/g,' ').slice(0,40)
 const line='━━━━━━ ◈ ━━━━━━'
 const title='*𝗥𝗔𝗡𝗗𝗬 // 𝗦𝗬𝗦𝗧𝗘𝗠𝗦*'
-const subtitle='💜 ᴄʏʙᴇʀ ᴘᴜʀᴘʟᴇ / ᴅᴇᴠ ᴇᴅɪᴛɪᴏɴ'
+const subtitle='💠 ᴄʀʏsᴛᴀʟ ʙʟᴜᴇ / ᴅᴇᴠ ᴇᴅɪᴛɪᴏɴ'
 const footer=['⌬ *𝗥𝗦 𝗗𝗘𝗩𝗘𝗟𝗢𝗣𝗠𝗘𝗡𝗧*','  ᴄʀᴇᴀᴛᴇᴅ ʙʏ ʀᴀɴᴅʏ © 2026']
 const modules={
  stickers:['STICKER STUDIO','Multimedia y edición'],
@@ -35,5 +36,5 @@ export function renderMainText(profile,prefix,categories,labels,clock){
 export function renderCategoryText(key,prefix,commands,label){
  const info=modules[key]||[label,'Comandos disponibles']
  const shortcuts=quick(key,prefix,commands)
- return [title,subtitle,line,'╭─ ⟦ '+tech(info[0])+' ⟧','│ '+info[1],'│ 👑 Owner: Randy','╰─ '+commands.length+' comandos disponibles','',...(shortcuts?['⌬ *𝗤𝗨𝗜𝗖𝗞 𝗔𝗖𝗖𝗘𝗦𝗦*',shortcuts,'']:[]),'⌬ *𝗖𝗢𝗠𝗠𝗔𝗡𝗗 𝗣𝗥𝗢𝗧𝗢𝗖𝗢𝗟*','',...commands.flatMap((c,i)=>['╭─ [ '+pad(i+1)+' ]  '+code(prefix+c), '╰─ ⌁ '+(hints[c]|| (key==='anime'?'@usuario':'Ejecutar comando')),'']),'',...(key==='stickers'?['🔊 Audio nativo experimental: '+code(prefix+'guiasonido'),'']:[]),line,'↳ '+code(prefix+'menu')+'  ·  Volver al inicio','',...footer].join('\n')
+ return [title,subtitle,line,'╭─ ⟦ '+tech(info[0])+' ⟧','│ '+info[1],'│ 👑 Owner: Randy','╰─ '+commands.length+' comandos disponibles','',...(shortcuts?['⌬ *𝗤𝗨𝗜𝗖𝗞 𝗔𝗖𝗖𝗘𝗦𝗦*',shortcuts,'']:[]),'⌬ *𝗖𝗢𝗠𝗠𝗔𝗡𝗗 𝗣𝗥𝗢𝗧𝗢𝗖𝗢𝗟*','',...commands.flatMap((c,i)=>['╭─ [ '+pad(i+1)+' ]  '+code(prefix+c), '╰─ ⌁ '+(getCommandGuide(c)?.description || hints[c] || 'Consulta la ayuda del comando'),'']),'',...(key==='stickers'?['🔊 Audio nativo experimental: '+code(prefix+'guiasonido'),'']:[]),line,'⌬ '+code(prefix+'ayuda '+(commands[0]||'menu'))+' · Guía visual individual','↳ '+code(prefix+'menu')+'  ·  Volver al inicio','',...footer].join('\n')
 }

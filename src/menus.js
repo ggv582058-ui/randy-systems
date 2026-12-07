@@ -31,3 +31,5 @@ export function categoryMenu(name) {
 }
 export function allCommandsMenu() { return Object.keys(categories).map(k => categoryMenu(k)).join('\n\n') }
 export { categories }
+
+export function commandCategory(command) { return Object.keys(categories).find(key=>categories[key].includes(command)) || null }
