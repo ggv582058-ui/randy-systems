@@ -19,20 +19,14 @@ export function normalizeCategory(name = '') {
   const key = normalizeCommand(name)
   return Object.hasOwn(aliases,key) ? aliases[key] : key
 }
-const line = '━━━━━━━━━━━━━━'
-const header = ['*𝗥𝗔𝗡𝗗𝗬 𝗦𝗬𝗦𝗧𝗘𝗠𝗦*', '💎  ᴘʀᴇᴍɪᴜᴍ ᴄᴏɴᴛʀᴏʟ', line]
-const footer = ['✦ ᴅᴇᴠᴇʟᴏᴘᴇᴅ ʙʏ ʀᴀɴᴅʏ', '© RS SYSTEMS 2026']
+import { renderMainText, renderCategoryText } from './lib/menu-text.js'
 export function mainMenu(profile = {}) {
-  const { time, date } = timeAndDate()
-  const p = config.prefix
-  const name = String(profile.name || 'Usuario').replace(/[\r\n*_`~]/g,' ').slice(0,60)
-  return [...header, '*01 / PERFIL DIGITAL*', '› Propietario: Randy 👑', '› Usuario: ' + name, '› Acceso: ' + (profile.isOwner ? 'OWNER' : profile.isAdmin ? 'ADMIN' : 'MEMBER'), '› ' + date + ' · ' + time, '› Prefijo: ' + p, line, '*02 / EXPLORAR MÓDULOS*', '', ...Object.keys(categories).map((k,i) => '◈ ' + String(i+1).padStart(2,'0') + '  *' + labels[k] + '*\n    ' + p + 'menu ' + k + '  ·  ' + categories[k].length), '', line, '📚 ' + p + 'menu todos  |  ⚡ ' + p + 'ping', ...footer].join('\n')
+  return renderMainText(profile, config.prefix, categories, labels, timeAndDate())
 }
-const examples = {sa:' (video con sonido; experimental)',wm:' Nombre | Autor',swm:' Nombre | Autor',ske:' Nombre',kill:' @all',requestgp:' -a o -r @usuario',nomegp:' Nuevo nombre',descgp:' Nueva descripción',rmfotogp:'',ahorcado:' [letra]',trivia:' [respuesta]'}
 export function categoryMenu(name) {
   const key = normalizeCategory(name)
   if (!Object.hasOwn(categories,key)) return null
-  return [...header, '*' + labels[key] + '*  ·  ' + categories[key].length + ' accesos', '', ...categories[key].map(c => '› ' + config.prefix + c + (examples[c] ?? (key === 'anime' ? ' @usuario' : ''))), '', ...(key === 'stickers' ? ['🔊 Audio nativo en pruebas. Usa ' + config.prefix + 'guiasonido.', ''] : []), line, '↩ ' + config.prefix + 'menu', ...footer].join('\n')
+  return renderCategoryText(key,config.prefix,categories[key],labels[key])
 }
 export function allCommandsMenu() { return Object.keys(categories).map(k => categoryMenu(k)).join('\n\n') }
 export { categories }
