@@ -26,7 +26,7 @@ export function mainMenu(profile = {}) {
   const { time, date } = timeAndDate()
   const p = config.prefix
   const name = String(profile.name || 'Usuario').replace(/[\r\n*_`~]/g,' ').slice(0,60)
-  return [...header, '*01 / PERFIL DIGITAL*', '› Usuario: ' + name, '› Acceso: ' + (profile.isOwner ? 'OWNER' : profile.isAdmin ? 'ADMIN' : 'MEMBER'), '› ' + date + ' · ' + time, '› Prefijo: ' + p, line, '*02 / EXPLORAR MÓDULOS*', '', ...Object.keys(categories).map((k,i) => '◈ ' + String(i+1).padStart(2,'0') + '  *' + labels[k] + '*\n    ' + p + 'menu ' + k + '  ·  ' + categories[k].length), '', line, '📚 ' + p + 'menu todos  |  ⚡ ' + p + 'ping', ...footer].join('\n')
+  return [...header, '*01 / PERFIL DIGITAL*', '› Propietario: Randy 👑', '› Usuario: ' + name, '› Acceso: ' + (profile.isOwner ? 'OWNER' : profile.isAdmin ? 'ADMIN' : 'MEMBER'), '› ' + date + ' · ' + time, '› Prefijo: ' + p, line, '*02 / EXPLORAR MÓDULOS*', '', ...Object.keys(categories).map((k,i) => '◈ ' + String(i+1).padStart(2,'0') + '  *' + labels[k] + '*\n    ' + p + 'menu ' + k + '  ·  ' + categories[k].length), '', line, '📚 ' + p + 'menu todos  |  ⚡ ' + p + 'ping', ...footer].join('\n')
 }
 const examples = {sa:' (video con sonido; experimental)',wm:' Nombre | Autor',swm:' Nombre | Autor',ske:' Nombre',kill:' @all',requestgp:' -a o -r @usuario',nomegp:' Nuevo nombre',descgp:' Nueva descripción',rmfotogp:'',ahorcado:' [letra]',trivia:' [respuesta]'}
 export function categoryMenu(name) {
