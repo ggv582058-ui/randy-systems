@@ -20,7 +20,7 @@ export async function renderCyberPurpleCover(photo) {
 const xml=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&apos;'}[c]))
 export function cyberPurpleIndexSvg(categories,prefix='.') {
  const rows=[
- ['stickers','STICKER STUDIO','Creación y edición de stickers','ST',['s','ske','sa']],
+ ['stickers','STICKER STUDIO','Creación y edición de stickers','ST',['s','wm','sa']],
  ['descargas','MEDIA ENGINE','Descargas y multimedia','ME',['play','ig','tt']],
  ['grupos','ADMIN CONTROL','Administración de grupos','AC',['admins','kick','requestgp-list']],
  ['ia','AI LAB','Inteligencia artificial','AI',['ia','resumir','traducir']],
