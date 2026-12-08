@@ -20,11 +20,11 @@ export async function renderCyberPurpleCover(photo) {
 const xml=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&apos;'}[c]))
 export function cyberPurpleIndexSvg(categories,prefix='.') {
  const rows=[
- ['stickers','STICKER STUDIO','Creación y edición de stickers','ST',['s','wm','sa']],
+ ['stickers','STICKER STUDIO','Creación y edición de stickers','ST',['s','ske','sa']],
  ['descargas','MEDIA ENGINE','Descargas y multimedia','ME',['play','ig','tt']],
  ['grupos','ADMIN CONTROL','Administración de grupos','AC',['admins','kick','requestgp-list']],
  ['ia','AI LAB','Inteligencia artificial','AI',['ia','resumir','traducir']],
- ['herramientas','TOOLS SDK','Herramientas y utilidades','SDK',['qr','resize','calc']],
+ ['herramientas','TOOLS SDK','Herramientas y utilidades','SDK',['hd','qr','resize']],
  ['social','SOCIAL HUB','Redes y perfil','SH',['perfil','owner']],
  ['anime','ANIME FX','Reacciones y multimedia','FX',['kiss','hug','dance']],
  ['diversion','GAME CENTER','Juegos y entretenimiento','GC',['trivia','ahorcado','ship']],
@@ -34,11 +34,24 @@ export function cyberPurpleIndexSvg(categories,prefix='.') {
  const panels=rows.map(([key,title,desc,icon,commands],i)=>{
  const y=105+i*100
  const available=commands.filter(c=>categories[key].includes(c))
- return '<rect x="24" y="'+y+'" width="1032" height="88" rx="16" fill="url(#glass)" stroke="#bd79fa"/><rect x="40" y="'+(y+12)+'" width="64" height="64" rx="15" fill="#4a226a" stroke="#e5b3ff"/><text x="72" y="'+(y+51)+'" text-anchor="middle" font-size="21" font-weight="bold" fill="#efd6ff">'+icon+'</text><text x="123" y="'+(y+33)+'" font-size="23" font-weight="bold" fill="#fff">'+String(i+1).padStart(2,'0')+' / '+title+'</text><text x="123" y="'+(y+60)+'" font-size="17" fill="#c9a9e8">'+desc+'</text><path d="M540 '+(y+16)+'V'+(y+72)+'" stroke="#a359d9"/>'+available.map((cmd,j)=>{const x=557+j*162;return '<rect x="'+x+'" y="'+(y+22)+'" width="154" height="42" rx="11" fill="#231135" stroke="#d495ff"/><text x="'+(x+77)+'" y="'+(y+49)+'" text-anchor="middle" font-size="'+(cmd.length>13?15:20)+'" font-weight="bold" fill="#f5e5ff">'+xml(prefix+cmd)+'</text>'}).join('')
+ return '<rect x="24" y="'+y+'" width="1032" height="88" rx="16" fill="url(#glass)" stroke="#bd79fa"/><rect x="40" y="'+(y+12)+'" width="64" height="64" rx="15" fill="#4a226a" stroke="#e5b3ff"/><text x="72" y="'+(y+51)+'" text-anchor="middle" font-size="21" font-weight="bold" fill="#efd6ff">'+icon+'</text><text x="123" y="'+(y+33)+'" font-size="23" font-weight="bold" fill="#fff">'+String(i+1).padStart(2,'0')+' / '+title+'</text><text x="123" y="'+(y+60)+'" font-size="17" fill="#c9a9e8">'+desc+' · '+categories[key].length+' comandos</text><path d="M540 '+(y+16)+'V'+(y+72)+'" stroke="#a359d9"/>'+available.map((cmd,j)=>{const x=557+j*162;return '<rect x="'+x+'" y="'+(y+22)+'" width="154" height="42" rx="11" fill="#231135" stroke="#d495ff"/><text x="'+(x+77)+'" y="'+(y+49)+'" text-anchor="middle" font-size="'+(cmd.length>13?15:20)+'" font-weight="bold" fill="#f5e5ff">'+xml(prefix+cmd)+'</text>'}).join('')
  }).join('')
- return '<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="'+height+'" viewBox="0 0 1080 '+height+'"><defs><linearGradient id="glass" x2="0" y2="1"><stop stop-color="#432161"/><stop offset="1" stop-color="#120b20"/></linearGradient><linearGradient id="bg" x2="1" y2="1"><stop stop-color="#1f0d35"/><stop offset="1" stop-color="#06040b"/></linearGradient></defs><rect width="1080" height="'+height+'" fill="url(#bg)"/><g font-family="DejaVu Sans,sans-serif"><text x="30" y="44" font-size="32" font-weight="bold" fill="#f1dfff">RS // COMMAND INDEX</text><text x="30" y="76" font-size="19" fill="#cba1f4">CYBER PURPLE  /  OFFICIAL OWNER: RANDY</text>'+panels+'<text x="30" y="'+(height-25)+'" font-size="20" fill="#d8afff">RS DEVELOPMENT © 2026  /  Escribe los comandos en el chat</text></g></svg>'
+ return '<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="'+height+'" viewBox="0 0 1080 '+height+'"><defs><linearGradient id="glass" x2="0" y2="1"><stop stop-color="#432161"/><stop offset="1" stop-color="#120b20"/></linearGradient><linearGradient id="bg" x2="1" y2="1"><stop stop-color="#1f0d35"/><stop offset="1" stop-color="#06040b"/></linearGradient></defs><rect width="1080" height="'+height+'" fill="url(#bg)"/><g font-family="DejaVu Sans,sans-serif"><text x="30" y="44" font-size="32" font-weight="bold" fill="#f1dfff">RS // COMMAND INDEX</text><text x="30" y="76" font-size="19" fill="#cba1f4">CYBER PURPLE  /  OFFICIAL OWNER: RANDY</text>'+panels+'<text x="30" y="'+(height-25)+'" font-size="20" fill="#d8afff">RS DEVELOPMENT © 2026  /  Accesos destacados · .menu visual [módulo]</text></g></svg>'
 }
 export async function renderCyberPurpleIndex(categories,prefix) {
  const {default:sharp}=await import('sharp')
  return sharp(Buffer.from(cyberPurpleIndexSvg(categories,prefix))).jpeg({quality:91,mozjpeg:true}).toBuffer()
+}
+
+export function cyberPurpleCategorySvg(key,commands,prefix='.') {
+ const height=180+Math.ceil(commands.length/2)*76
+ const panels=commands.map((command,i)=>{
+   const x=24+(i%2)*522,y=100+Math.floor(i/2)*76
+   return '<rect x="'+x+'" y="'+y+'" width="510" height="64" rx="13" fill="#241333" stroke="#bd79fa"/><text x="'+(x+18)+'" y="'+(y+40)+'" fill="#bfa0ed" font-size="19">'+String(i+1).padStart(2,'0')+'</text><text x="'+(x+65)+'" y="'+(y+40)+'" font-size="26" font-weight="bold" fill="#f7eaff">'+xml(prefix+command)+'</text>'
+ }).join('')
+ return '<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="'+height+'" viewBox="0 0 1080 '+height+'"><defs><linearGradient id="bg" x2="1" y2="1"><stop stop-color="#32184f"/><stop offset="1" stop-color="#090511"/></linearGradient></defs><rect width="1080" height="'+height+'" fill="url(#bg)"/><g font-family="DejaVu Sans,sans-serif"><text x="30" y="42" font-size="32" font-weight="bold" fill="#f5eaff">RS // '+xml(key.toUpperCase())+'</text><text x="30" y="74" font-size="19" fill="#d3b2ff">CYBER PURPLE  /  '+commands.length+' COMANDOS</text>'+panels+'<text x="30" y="'+(height-25)+'" font-size="20" fill="#d8afff">OWNER: RANDY  /  RS DEVELOPMENT © 2026</text></g></svg>'
+}
+export async function renderCyberPurpleCategory(key,commands,prefix) {
+ const {default:sharp}=await import('sharp')
+ return sharp(Buffer.from(cyberPurpleCategorySvg(key,commands,prefix))).jpeg({quality:91,mozjpeg:true}).toBuffer()
 }

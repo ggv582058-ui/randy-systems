@@ -305,6 +305,11 @@ export function rememberIncomingSoundSticker(sock, msg) {
 async function mediaAsWebp(ctx) {
   const { buffer, type, content } = await ctx.downloadQuotedOrCurrent()
   if (type.includes('imageMessage')) return { webp: await imageToWebp(buffer), audio: null }
+  if (type.includes('videoMessage')) {
+    if (Number(content?.seconds || 0)>8 || buffer.length>8*1024*1024) throw new Error('STICKER_VIDEO_LIMIT')
+    if(ctx.args?.includes('--audio')) throw new Error('SOUND_STICKER_AUDIO_UNAVAILABLE')
+    return { webp: await videoToWebp(buffer), audio: null }
+  }
   if (type.includes('stickerMessage')) {
     const quoted = ctx.msg?.message?.extendedTextMessage?.contextInfo?.quotedMessage || ctx.msg?.message?.imageMessage?.contextInfo?.quotedMessage || ctx.msg?.message?.videoMessage?.contextInfo?.quotedMessage
     const embedded = content?.audioMessage || soundAudio.get(content) || findSoundSticker(quoted)?.audio
@@ -319,7 +324,10 @@ async function mediaAsWebp(ctx) {
 }
 
 async function sendEditedSticker(ctx, sticker, audio) {
-  if (!audio) return ctx.sock.sendMessage(ctx.jid, { sticker }, { quoted: ctx.msg })
+  if (!audio) {
+    const isAnimated = parseWebpChunks(sticker).some(c=>c.type==='ANIM')
+    return ctx.sock.sendMessage(ctx.jid, { sticker, isAnimated }, { quoted: ctx.msg })
+  }
   if (!soundStickerCodecReady() || !audio.mediaKey || !(audio.directPath || audio.url)) throw new Error('SOUND_STICKER_AUDIO_UNAVAILABLE')
   return relaySoundSticker(ctx, sticker, audio)
 }
@@ -339,7 +347,9 @@ async function ske(ctx) {
   if (!customName) return ctx.reply('❌ Escribe el nombre. Ejemplo: *.ske Randy*')
   try {
     const { webp, audio } = await mediaAsWebp(ctx)
-    const sticker = addStickerMetadata(webp, customName.slice(0, 100), '', { fresh: true })
+    const sticker = addStickerMetadata(webp, customName.slice(0, 100), '', { fresh: true, audio })
+    if (readStickerMetadata(sticker)['sticker-pack-name'] !== customName.slice(0,100)) throw new Error('STICKER_NAME_VERIFICATION_FAILED')
+    console.info('RS SKE verified metadata:', { nameVerified:true, animated:parseWebpChunks(sticker).some(c=>c.type==='ANIM'), audio:Boolean(audio) })
     return await sendEditedSticker(ctx, sticker, audio)
   } catch (error) { if(error?.message === 'SOUND_STICKER_AUDIO_UNAVAILABLE' || error?.message === 'SOUND_STICKER_HASH_UNAVAILABLE') return ctx.reply('🔊 No recibí el audio original. Reenvía el sticker que todavía tiene sonido o responde al video con .sa Nombre. No envié una copia muda.');
 

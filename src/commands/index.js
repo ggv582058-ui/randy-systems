@@ -45,3 +45,10 @@ export const commands = {
   status: generalCommands.estado,
   p: generalCommands.ping
 }
+
+// Compare the public catalog against actual handlers; surface drift in runtime logs.
+import { categories } from '../lib/command-catalog.js'
+const listed = new Set(Object.values(categories).flat())
+const missingHandlers = [...listed].filter(name=>typeof commands[name]!=='function')
+const unlisted = Object.keys(commands).filter(name=>!listed.has(name))
+if(missingHandlers.length||unlisted.length) console.warn('RS command catalog mismatch:',{missingHandlers,unlisted})

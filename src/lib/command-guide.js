@@ -11,7 +11,7 @@ const entries = [
  ['sticker s','Convierte una foto o video corto en sticker.','Responde a una foto o video de hasta 8 s.'],
  ['sa s2 saudio stickeraudio','Crea un sticker con audio integrado (experimental).','Responde a un video con sonido de hasta 8 s.'],
  ['cl','Copia un sticker con tu nombre como pack y RS como autor.','Responde a un sticker.'],
- ['ske','Copia un sticker con un nombre personalizado.','Responde a un sticker: .ske Nombre'],
+ ['ske','Crea o copia un sticker con nombre personalizado; conserva audio si está disponible.','Responde a imagen, sticker o video corto: .ske Nombre; para video con sonido usa .sa Nombre'],
  ['letr','Crea un sticker de texto.','.letr Hola'],
  ['sck cleansticker','Copia un sticker sin nombre ni autor del pack.','Responde a un sticker.'],
  ['swm wm stickerwm','Cambia nombre y autor de una copia del sticker.','Responde: .wm Nombre | Autor'],

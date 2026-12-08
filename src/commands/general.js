@@ -1,4 +1,4 @@
-import { renderCyberPurpleCover, renderCyberPurpleIndex } from '../lib/cyber-purple.js'
+import { renderCyberPurpleCover, renderCyberPurpleIndex, renderCyberPurpleCategory } from '../lib/cyber-purple.js'
 import { renderModuleGuide } from '../lib/module-guide.js'
 import { getCommandGuide } from '../lib/command-guide.js'
 import { normalizeCommand } from '../lib/utils.js'
@@ -36,14 +36,26 @@ async function menuPicture(sock) {
   }
 }
 
+async function sendFullMenu(ctx) {
+  for(const key of Object.keys(categories)) await ctx.reply(categoryMenu(key))
+}
+
 export const generalCommands = {
   menu: async ctx => {
+    const args=ctx.argText.trim().split(/\s+/)
     const category = normalizeCategory(ctx.argText)
+    if(args[0]?.toLowerCase()==='visual' && args[1]) {
+      const key=normalizeCategory(args[1]); const m=categoryMenu(key)
+      if(!m)return ctx.reply('Categoría no encontrada. Usa '+config.prefix+'menu visual para ver los módulos.')
+      try { await ctx.sock.sendMessage(ctx.jid,{image:await renderCyberPurpleCategory(key,categories[key],config.prefix),caption:'💜 RS // CYBER PURPLE · '+categories[key].length+' comandos. Escribe '+config.prefix+'menu '+key+' para copiarlos.'},{quoted:ctx.msg}) }
+      catch(error){console.warn('RS visual category:',error?.message);return ctx.reply(m)}
+      return
+    }
     if (category === 'visual') {
-      try { return await ctx.sock.sendMessage(ctx.jid,{image:await renderCyberPurpleIndex(categories,config.prefix),caption:'💜 RS // CYBER PURPLE · Índice gráfico. Escribe '+config.prefix+'menu para copiar los comandos.'},{quoted:ctx.msg}) }
+      try { return await ctx.sock.sendMessage(ctx.jid,{image:await renderCyberPurpleIndex(categories,config.prefix),caption:'💜 RS // CYBER PURPLE · Índice gráfico (accesos destacados). Usa '+config.prefix+'menu visual stickers o '+config.prefix+'menu visual herramientas para ver todos los comandos de cada módulo. Escribe '+config.prefix+'menu para copiarlos.'},{quoted:ctx.msg}) }
       catch(error){ console.warn('RS visual index:',error?.message); return ctx.reply(mainMenu({name:ctx.msg.pushName,isAdmin:ctx.isAdmin,isOwner:ctx.isOwner})) }
     }
-    if (category === 'todos') return ctx.reply(allCommandsMenu())
+    if (category === 'todos') return sendFullMenu(ctx)
     if (category) {
       const m = categoryMenu(category)
       if (!m) return ctx.reply('💎 *RS SYSTEMS*\nCategoría no encontrada. Usa ' + config.prefix + 'menu para explorar los módulos.')
@@ -63,7 +75,7 @@ export const generalCommands = {
     catch(error){ console.warn('RS menu cover:',error?.message); return ctx.reply(caption) }
   },
   guiasonido: async ctx => ctx.reply('🔊 *𝗦𝗧𝗜𝗖𝗞𝗘𝗥 𝗦𝗢𝗨𝗡𝗗 • GUÍA*\n━━━━━━━━━━━━━━━━\n1. Abre un chat y el apartado de stickers.\n2. Pulsa Crear sticker y elige una foto o video.\n3. Toca el icono de ondas de sonido.\n4. Graba o selecciona un audio y recorta hasta 5 segundos.\n5. Guarda y envía el sticker.\n━━━━━━━━━━━━━━━━\nDisponible si tu versión de WhatsApp muestra esa opción. El comando .sa sigue en pruebas para audio nativo.'),
-  comandos: async ctx => ctx.reply(allCommandsMenu()),
+  comandos: sendFullMenu,
   ping: async ctx => { const start = Date.now(); await Promise.resolve().then(() => ctx.react('⚡')).catch(() => {}); return ctx.reply(`⚡ *LATENCIA* · ${Date.now() - start} ms`) },
   botinfo: async ctx => ctx.reply(`🤖 *${config.botName}*\nPrefijo: ${config.prefix}\nRuntime: ${formatUptime(process.uptime())}\nMotor: Baileys\nGrupo: ${config.groupLink}`),
   ayuda: async ctx => {

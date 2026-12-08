@@ -32,7 +32,7 @@ export function renderMainText(profile,prefix,categories,labels,clock){
   ...(quick(key,prefix,categories[key])?['╰─ ⌁ '+quick(key,prefix,categories[key])]:['╰─ Abrir módulo']),
   ''
  ])
- return [title,subtitle,line,'╭─〔 👑 *OFFICIAL OWNER* 〕','│ Randy · Founder & Developer','├─〔 *SESSION / LIVE* 〕','│ Usuario: '+clean(profile.name),'│ Rango: '+rank,'│ Prefijo: '+code(prefix),'╰─ '+clock.date+' · '+clock.time.slice(0,5),'','⌬ *𝗖𝗢𝗠𝗠𝗔𝗡𝗗 𝗜𝗡𝗗𝗘𝗫* · '+keys.length+' / '+count,'',...cards,'',line,'⌬ *𝗤𝗨𝗜𝗖𝗞 𝗔𝗖𝗖𝗘𝗦𝗦*','› '+code(prefix+'menu 01')+' … '+code(prefix+'menu '+pad(keys.length)),'› '+code(prefix+'menu todos')+' | '+code(prefix+'ping'),'› '+code(prefix+'menu visual')+' · Índice gráfico','',...footer].join('\n')
+ return [title,subtitle,line,'╭─〔 👑 *OFFICIAL OWNER* 〕','│ Randy · Founder & Developer','├─〔 *SESSION / LIVE* 〕','│ Usuario: '+clean(profile.name),'│ Rango: '+rank,'│ Prefijo: '+code(prefix),'╰─ '+clock.date+' · '+clock.time.slice(0,5),'','⌬ *𝗖𝗢𝗠𝗠𝗔𝗡𝗗 𝗜𝗡𝗗𝗘𝗫* · '+keys.length+' / '+count,'',...cards,'',line,'⌬ *𝗤𝗨𝗜𝗖𝗞 𝗔𝗖𝗖𝗘𝗦𝗦*','› '+code(prefix+'menu 01')+' … '+code(prefix+'menu '+pad(keys.length)),'› '+code(prefix+'menu todos')+' | '+code(prefix+'ping'),'› '+code(prefix+'menu visual')+' · Índice gráfico','› '+code(prefix+'menu visual stickers')+' · Todos los stickers (visual)','',...footer].join('\n')
 }
 export function renderCategoryText(key,prefix,commands,label){
  const info=modules[key]||[label,'Comandos disponibles']
