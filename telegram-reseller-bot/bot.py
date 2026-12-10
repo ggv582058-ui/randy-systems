@@ -1686,7 +1686,7 @@ async def key_info_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -
 
 
 RS_PREMIUM_URL = "https://randy-rs-premium-api-h8ky.onrender.com"
-RS_PREMIUM_ACTIONS = {"create":"Crear key","reset":"Reset HWID","block":"Bloquear key","unblock":"Desbloquear key","extend":"Agregar días a key","info":"Consultar key","list":"Buscar licencias"}
+RS_PREMIUM_ACTIONS = {"create":"Crear key","reset":"Reset HWID","block":"Bloquear key","unblock":"Desbloquear key","extend":"Agregar días a key","shorten":"Quitar días a key","info":"Consultar key","list":"Buscar licencias"}
 
 class RSPremiumError(Exception):
     pass
@@ -1931,6 +1931,9 @@ async def rs_premium_scoped_call(update,context,action,payload):
         await update.effective_message.reply_text("🔒 Acceso revocado. Vuelve al menú.")
         return
     owner=rs_premium_global(update,context)
+    if action in ("extend","shorten") and not owner:
+        await update.effective_message.reply_text("🔒 Solo el propietario puede modificar la vigencia.")
+        return
     if action=="create" and not 1<=int(payload.get("duration_days",0))<=365:
         await update.effective_message.reply_text("Vigencia permitida: 1 a 365 días. No se descontó saldo.")
         return
@@ -2015,7 +2018,7 @@ def rs_owner_card(balance=None, row=None, action="info"):
         draw.text((48,389),"CREAR  /  CONSULTAR  /  RESET  /  BLOQUEAR",font=_font(21,True),fill="#8ac8ff")
     else:
         draw.text((48, 42), "RS  /  PREMIUM LICENSE STUDIO", font=_font(25, True), fill="#80ceff")
-        draw.text((48, 88), {"block":"KEY BLOQUEADA","unblock":"KEY DESBLOQUEADA","reset":"HWID RESTABLECIDO","info":"DETALLE DE LICENCIA","extend":"VIGENCIA AMPLIADA"}.get(action,"LICENCIA RS"), font=_font(38, True), fill="white")
+        draw.text((48, 88), {"block":"KEY BLOQUEADA","unblock":"KEY DESBLOQUEADA","reset":"HWID RESTABLECIDO","info":"DETALLE DE LICENCIA","extend":"VIGENCIA AMPLIADA","shorten":"VIGENCIA REDUCIDA"}.get(action,"LICENCIA RS"), font=_font(38, True), fill="white")
         draw.line((48, 145, 912, 145), fill="#49baff", width=2)
         expiry = int(row["expires_at"])
         remaining = max(0, (expiry - int(datetime.now(timezone.utc).timestamp()) + 86399) // 86400)
@@ -2058,7 +2061,8 @@ async def rs_premium_menu(update, context):
     if not owner:
         rows.append([InlineKeyboardButton("📦 Historial de compras",callback_data="rsp:orders",style="primary")])
     else:
-        rows.append([InlineKeyboardButton("➕ Agregar días a key",callback_data="rsp:extend",style="primary")])
+        rows.append([InlineKeyboardButton("📋 Mis keys · Gestionar días",callback_data="rsp:ownerlist",style="primary")])
+        rows.append([InlineKeyboardButton("➕ Agregar días",callback_data="rsp:extend",style="primary"),InlineKeyboardButton("➖ Quitar días",callback_data="rsp:shorten",style="danger")])
         rows.append([InlineKeyboardButton("💎 Tarifas por revendedor",callback_data="rsp:pricing",style="primary")])
         rows.append([InlineKeyboardButton("🧪 Probar Mini Admin 2",callback_data="rsp:teston",style="primary")])
     if testing and rs_premium_is_owner(update,context):
@@ -2107,15 +2111,18 @@ async def rs_premium_call(message, action, payload, owner_test=False):
             title = {"block":"Key bloqueada","unblock":"Key desbloqueada","reset":"HWID restablecido","info":"Detalle de licencia"}.get(action,RS_PREMIUM_ACTIONS[action])
             receipt = "✅ "+title+"\n"+rs_premium_summary(result)
             if action=="extend":
-                receipt += "\nDías agregados: +"+str(payload["days"])
+                receipt += "\nDías solicitados: +"+str(payload["days"])
+            elif action=="shorten":
+                receipt += "\nReducción solicitada: -"+str(payload["days"])
+            owner_markup=InlineKeyboardMarkup([[InlineKeyboardButton("📋 Mis keys",callback_data="rsp:ownerlist",style="primary")]]) if action in ("extend","shorten") and "delegated_owner" not in payload else None
             if "delegated_owner" not in payload:
                 receipt += "\n━━━━━━━━━━━━━━━━━━\n" + "\n".join(label+": "+str(result.get(key) or "No registrado") for label,key in (("Última conexión","last_seen"),("Última IP","last_ip"),("Dispositivo","device_model"),("iOS","ios_version")))
                 try:
-                    await message.reply_photo(rs_owner_card(row=result,action=action),caption=receipt,protect_content=True)
+                    await message.reply_photo(rs_owner_card(row=result,action=action),caption=receipt,protect_content=True,reply_markup=owner_markup)
                     return
                 except Exception:
                     log.warning("Owner receipt image unavailable; sending text")
-            await message.reply_text(receipt,protect_content=True)
+            await message.reply_text(receipt,protect_content=True,reply_markup=owner_markup)
     except RSPremiumNotFound:
         rows=[[InlineKeyboardButton("🔎 Consultar mis keys" if "delegated_owner" in payload else "🔎 Consultar keys",callback_data="rsp:list",style="primary")]]
         if owner_test:
@@ -2181,6 +2188,67 @@ async def rs_create_name(message,state,qty):
     await message.reply_text("🔷 03 / 03 · NOMBRE PERSONALIZADO\nVigencia: "+str(state["days"])+" días\nCantidad: "+str(qty)+" key(s)\nEscribe el nombre que deseas mostrar. Si compras varias, se numerarán automáticamente.",reply_markup=InlineKeyboardMarkup(rows),protect_content=True)
 
 
+async def rs_owner_licenses(update,context,offset=0,search=""):
+    if not rs_premium_global(update,context):
+        return
+    try:
+        result=await asyncio.to_thread(rs_premium_request,"/list",{"search":search,"offset":offset})
+        items=result.get("items",[])
+        rows=[]
+        for row in items[:10]:
+            ident=str(row["id"])
+            if not re.fullmatch(r"[0-9a-fA-F-]{36}",ident):
+                continue
+            remaining=max(0,(int(row["expires_at"])-int(datetime.now(timezone.utc).timestamp())+86399)//86400)
+            status={"active":"🟢","blocked":"🔴","expired":"⚪"}.get(row.get("status"),"⚪")
+            label=str(row.get("label") or "Sin nombre").replace("\n"," ")[:30]
+            rows.append([InlineKeyboardButton(status+" "+label+" · "+str(remaining)+"d · "+ident[-6:],callback_data="rsp:opick:"+ident,style="primary")])
+        nav=[]
+        if offset>0:
+            nav.append(InlineKeyboardButton("‹ Anterior",callback_data="rsp:opage:"+str(max(0,offset-10))))
+        if len(items)>10 or result.get("next_offset") is not None:
+            nav.append(InlineKeyboardButton("Siguiente ›",callback_data="rsp:opage:"+str(offset+10)))
+        if nav: rows.append(nav)
+        rows.append([InlineKeyboardButton("🔎 Buscar nombre / ID",callback_data="rsp:osearch"),InlineKeyboardButton("↻ Todas",callback_data="rsp:ownerlist")])
+        rows.append([InlineKeyboardButton("↩ Panel Owner",callback_data="rsp:panel")])
+        context.user_data["rs_owner_search"]=search
+        context.user_data.pop("rs_premium",None)
+        heading="💎 RS CRYSTAL · MIS KEYS\n━━━━━━━━━━━━━━━━━━\nLicencias Premium · Más recientes primero\n"
+        if search: heading+="Filtro: "+search+"\n"
+        heading+="Página "+str(offset//10+1)+" · "+str(min(len(items),10))+" licencias\n🟢 Activa · 🔴 Bloqueada · ⚪ Vencida\n"
+        heading+=("Selecciona una licencia para modificar su vigencia." if items else "No se encontraron licencias.")
+        await update.effective_message.reply_text(heading,reply_markup=InlineKeyboardMarkup(rows),protect_content=True)
+    except Exception:
+        await update.effective_message.reply_text("⚠️ No se pudo cargar el listado de licencias. Intenta consultar de nuevo.")
+
+async def rs_owner_pick(update,context,ident,action="info"):
+    if not rs_premium_global(update,context):
+        return
+    if not re.fullmatch(r"[A-Za-z0-9_-]{4,128}",ident):
+        await update.effective_message.reply_text("ID o key inválida.")
+        return
+    try:
+        row=await asyncio.to_thread(rs_premium_request,"/manage",{"action":"info","target":ident})
+        ident=str(row["id"])
+        expiry=int(row["expires_at"])
+        if not re.fullmatch(r"[0-9a-fA-F-]{36}",ident): raise ValueError()
+        summary=rs_premium_summary(row)
+    except RSPremiumNotFound:
+        await update.effective_message.reply_text("⚠️ Licencia no encontrada.")
+        return
+    except Exception:
+        await update.effective_message.reply_text("⚠️ No se pudo consultar la licencia. No se modificó nada.")
+        return
+    back=[InlineKeyboardButton("↩ Mis keys",callback_data="rsp:ownerlist")]
+    if action=="info":
+        context.user_data.pop("rs_premium",None)
+        rows=[[InlineKeyboardButton("➕ Agregar días",callback_data="rsp:oadd:"+ident,style="success"),InlineKeyboardButton("➖ Quitar días",callback_data="rsp:orem:"+ident,style="danger")],back]
+        await update.effective_message.reply_text("💎 RS CRYSTAL · LICENCIA\n━━━━━━━━━━━━━━━━━━\n"+summary,reply_markup=InlineKeyboardMarkup(rows),protect_content=True)
+    else:
+        context.user_data["rs_premium"]={"action":action,"step":"extra_days","target":ident,"expiry":expiry,"expires":time.monotonic()+600}
+        verb="sumar" if action=="extend" else "quitar"
+        await update.effective_message.reply_text("💎 RS CRYSTAL · VIGENCIA\n━━━━━━━━━━━━━━━━━━\n"+summary+"\n━━━━━━━━━━━━━━━━━━\nEscribe los días que quieres "+verb+" (1–365).",reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("Cancelar",callback_data="rsp:cancel",style="danger")],back]),protect_content=True)
+
 async def rs_premium_callback(update,context):
     q=update.callback_query
     if q.data in ("rsp:teston","rsp:testoff"):
@@ -2208,6 +2276,26 @@ async def rs_premium_callback(update,context):
         await q.answer("Acceso restringido",show_alert=True)
         return
     action=q.data.split(":",1)[1]
+    if action in ("ownerlist","osearch") or action.startswith(("opage:","opick:","oadd:","orem:")):
+        if not rs_premium_global(update,context):
+            await q.answer("Solo propietario",show_alert=True)
+            return
+        await q.answer()
+        context.user_data.pop("rs_premium",None)
+        if action=="ownerlist":
+            await rs_owner_licenses(update,context)
+        elif action=="osearch":
+            context.user_data["rs_premium"]={"action":"owner_search","expires":time.monotonic()+600}
+            await q.message.reply_text("🔎 Escribe el nombre o ID de la licencia.",reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("Cancelar",callback_data="rsp:cancel")]]),protect_content=True)
+        elif action.startswith("opage:"):
+            try: offset=int(action.split(":",1)[1])
+            except ValueError: return
+            if 0<=offset<=1000000:
+                await rs_owner_licenses(update,context,offset,context.user_data.get("rs_owner_search",""))
+        else:
+            kind,ident=action.split(":",1)
+            await rs_owner_pick(update,context,ident,{"opick":"info","oadd":"extend","orem":"shorten"}[kind])
+        return
     if action.startswith(("clientprice:","clientset:","clientcustom:","clientback:","clientok:")):
         if not rs_premium_is_owner(update,context):
             await q.answer("Solo propietario",show_alert=True)
@@ -2392,12 +2480,12 @@ async def rs_premium_callback(update,context):
         await rs_premium_scoped_call(update,context,"status",{"search":"","offset":0})
     elif action=="create":
         await rs_create_days(update,context)
-    elif action=="extend":
+    elif action in ("extend","shorten"):
         if not rs_premium_global(update,context):
-            await q.message.reply_text("🔒 Solo el propietario puede agregar días.")
+            await q.message.reply_text("🔒 Solo el propietario puede modificar días.")
             return
-        context.user_data["rs_premium"]={"action":"extend","step":"target","expires":time.monotonic()+600}
-        await q.message.reply_text("💎 RS PREMIUM · AGREGAR DÍAS\n━━━━━━━━━━━━━━━━━━\n01 / 02 · LICENCIA\nEnvía la key completa o su ID. No se creará otra licencia.",reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("Cancelar",callback_data="rsp:cancel",style="danger")]]),protect_content=True)
+        context.user_data["rs_premium"]={"action":action,"step":"target","expires":time.monotonic()+600}
+        await q.message.reply_text("💎 RS PREMIUM · MODIFICAR VIGENCIA\n━━━━━━━━━━━━━━━━━━\nEnvía la key completa o su ID, o selecciónala en Mis keys.",reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("📋 Mis keys",callback_data="rsp:ownerlist",style="primary")],[InlineKeyboardButton("Cancelar",callback_data="rsp:cancel",style="danger")]]),protect_content=True)
     elif action in RS_PREMIUM_ACTIONS:
         context.user_data["rs_premium"]={"action":action,"expires":time.monotonic()+180}
         prompt={"create":"Selecciona la vigencia y escribe el nombre de la key.",
@@ -2422,31 +2510,23 @@ async def rs_premium_input(update,context,text):
         await update.effective_message.reply_text("Confirma o cancela usando el botón anterior.")
         return True
     action=state["action"]
-    if action=="extend":
+    if action=="owner_search":
         if not rs_premium_global(update,context):
             context.user_data.pop("rs_premium",None)
-            await update.effective_message.reply_text("🔒 Solo el propietario puede agregar días.")
+            return True
+        search=text.strip()
+        if len(search)>120:
+            await update.effective_message.reply_text("Búsqueda demasiado larga.")
+            return True
+        await rs_owner_licenses(update,context,0,"" if search=="*" else search)
+        return True
+    if action in ("extend","shorten"):
+        if not rs_premium_global(update,context):
+            context.user_data.pop("rs_premium",None)
+            await update.effective_message.reply_text("🔒 Solo el propietario puede modificar días.")
             return True
         if state.get("step")=="target":
-            key=text.strip()
-            if not re.fullmatch(r"[A-Za-z0-9_-]{4,128}",key):
-                await update.effective_message.reply_text("Introduce la key completa o su ID.")
-                return True
-            try:
-                row=await asyncio.to_thread(rs_premium_request,"/manage",{"action":"info","target":key})
-                expiry=int(row["expires_at"])
-                license_id=str(row["id"])
-                if not re.fullmatch(r"[A-Za-z0-9_-]{4,128}",license_id):
-                    raise ValueError()
-                summary=rs_premium_summary(row)
-            except RSPremiumNotFound:
-                await update.effective_message.reply_text("⚠️ Licencia no encontrada. Comprueba el ID o la key.")
-                return True
-            except Exception:
-                await update.effective_message.reply_text("⚠️ No se pudo consultar la licencia. No se modificó nada.")
-                return True
-            state.update(step="extra_days",target=license_id,expiry=expiry,expires=time.monotonic()+600)
-            await update.effective_message.reply_text("💎 02 / 02 · DÍAS ADICIONALES\n"+summary+"\n━━━━━━━━━━━━━━━━━━\nEscribe los días que quieras sumar (1–365). Ejemplo: 15.",reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("Cancelar",callback_data="rsp:cancel",style="danger")]]),protect_content=True)
+            await rs_owner_pick(update,context,text.strip(),action)
             return True
         if state.get("step")=="extra_days":
             try:
@@ -2456,11 +2536,17 @@ async def rs_premium_input(update,context,text):
                 await update.effective_message.reply_text("Escribe un número entero de 1 a 365.")
                 return True
             now=int(datetime.now(timezone.utc).timestamp())
-            expiry=datetime.fromtimestamp(max(now,state["expiry"])+days*86400,timezone.utc).strftime("%d/%m/%Y %H:%M UTC")
+            old=state["expiry"]
+            new=max(now,old)+days*86400 if action=="extend" else min(old,max(now,old-days*86400))
+            expiry=datetime.fromtimestamp(new,timezone.utc).strftime("%d/%m/%Y %H:%M UTC")
+            old_expiry=datetime.fromtimestamp(old,timezone.utc).strftime("%d/%m/%Y %H:%M UTC")
             nonce=secrets.token_hex(8)
             target=state["target"]
-            context.user_data["rs_premium"]={"action":"extend","payload":{"target":target,"days":days},"nonce":nonce,"expires":time.monotonic()+120}
-            await update.effective_message.reply_text("💎 RS PREMIUM · CONFIRMAR RENOVACIÓN\n━━━━━━━━━━━━━━━━━━\nID: "+target+"\nDías adicionales: +"+str(days)+"\nNuevo vencimiento estimado: "+expiry+"\nSe conserva la misma key y su dispositivo. Sin cargo Owner.",reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("✅ Agregar "+str(days)+" días",callback_data="rsp:ok:"+nonce,style="success"),InlineKeyboardButton("Cancelar",callback_data="rsp:cancel",style="danger")]]),protect_content=True)
+            verb="Agregar" if action=="extend" else "Quitar"
+            sign="+" if action=="extend" else "-"
+            warning="\n⚠️ La licencia quedará vencida." if new<=now else ""
+            context.user_data["rs_premium"]={"action":action,"payload":{"target":target,"days":days},"nonce":nonce,"expires":time.monotonic()+120}
+            await update.effective_message.reply_text("💎 RS PREMIUM · CONFIRMAR VIGENCIA\n━━━━━━━━━━━━━━━━━━\nID: "+target+"\nCambio: "+sign+str(days)+" días\nVencimiento actual: "+old_expiry+"\nNuevo vencimiento estimado: "+expiry+warning+"\nSe conserva la misma key y dispositivo. Sin cargo Owner.",reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("Confirmar · "+verb+" "+str(days)+"d",callback_data="rsp:ok:"+nonce,style="success" if action=="extend" else "danger"),InlineKeyboardButton("Cancelar",callback_data="rsp:cancel")]]),protect_content=True)
             return True
         context.user_data.pop("rs_premium",None)
         return True
