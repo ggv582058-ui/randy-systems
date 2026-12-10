@@ -2209,7 +2209,7 @@ async def rs_owner_licenses(update,context,offset=0,search=""):
         if len(items)>10 or result.get("next_offset") is not None:
             nav.append(InlineKeyboardButton("Siguiente ›",callback_data="rsp:opage:"+str(offset+10)))
         if nav: rows.append(nav)
-        rows.append([InlineKeyboardButton("🔎 Buscar nombre / ID",callback_data="rsp:osearch"),InlineKeyboardButton("↻ Todas",callback_data="rsp:ownerlist")])
+        rows.append([InlineKeyboardButton("🔎 Buscar key / nombre / ID",callback_data="rsp:osearch"),InlineKeyboardButton("↻ Todas",callback_data="rsp:ownerlist")])
         rows.append([InlineKeyboardButton("↩ Panel Owner",callback_data="rsp:panel")])
         context.user_data["rs_owner_search"]=search
         context.user_data.pop("rs_premium",None)
@@ -2286,7 +2286,7 @@ async def rs_premium_callback(update,context):
             await rs_owner_licenses(update,context)
         elif action=="osearch":
             context.user_data["rs_premium"]={"action":"owner_search","expires":time.monotonic()+600}
-            await q.message.reply_text("🔎 Escribe el nombre o ID de la licencia.",reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("Cancelar",callback_data="rsp:cancel")]]),protect_content=True)
+            await q.message.reply_text("🔎 Envía la key completa, el nombre o el ID de la licencia.",reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("Cancelar",callback_data="rsp:cancel")]]),protect_content=True)
         elif action.startswith("opage:"):
             try: offset=int(action.split(":",1)[1])
             except ValueError: return
@@ -2515,6 +2515,12 @@ async def rs_premium_input(update,context,text):
             context.user_data.pop("rs_premium",None)
             return True
         search=text.strip()
+        # Full keys are stored as hashes: resolve them through the authenticated
+        # exact-key lookup, never by label search or in the displayed filter.
+        key=re.sub(r"\s+","",search).upper()
+        if re.fullmatch(r"RSR-(?:[A-F0-9]{6}-){4}[A-F0-9]{6}",key):
+            await rs_owner_pick(update,context,key)
+            return True
         if len(search)>120:
             await update.effective_message.reply_text("Búsqueda demasiado larga.")
             return True
